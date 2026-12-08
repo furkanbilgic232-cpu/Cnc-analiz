@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CNC Takım Kullanım Analizi</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --mute:#6a7482; --line:#e2e6eb; --acc:#1f5fbf; --acc2:#e8f0fc; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px 6px; }
+  h1 { margin:0; font-size:20px; }
+  .sub { color:var(--mute); margin-top:2px; }
+  main { padding:12px 24px 40px; max-width:1300px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  #drop { border:2px dashed #b9c4d3; border-radius:10px; padding:26px; text-align:center; color:var(--mute); cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--acc); background:var(--acc2); color:var(--acc); }
+  #drop b { color:var(--ink); }
+  textarea { width:100%; height:110px; font:12px Consolas, monospace; border:1px solid var(--line); border-radius:8px; padding:8px; margin-top:10px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+  button { font:inherit; border:1px solid var(--acc); background:var(--acc); color:#fff; border-radius:7px; padding:7px 14px; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--acc); }
+  button:disabled { opacity:.4; cursor:default; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; white-space:nowrap; }
+  th { background:#f0f3f7; font-weight:600; position:sticky; top:0; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  .scroll { overflow:auto; max-height:520px; }
+  .file { font-weight:600; color:var(--acc); }
+  .chips span { display:inline-block; background:var(--acc2); color:var(--acc); border-radius:20px; padding:2px 10px; margin:2px 4px 2px 0; font-size:12px; }
+  .note { color:var(--mute); font-size:12px; margin-top:8px; }
+  .empty { color:var(--mute); }
+  .warn { color:#a35a00; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CNC Takım Kullanım Analizi</h1>
+  <div class="sub">Programı yükle: her takım için radyus, offset, CHECK INSERT sayısı, kesme geçişi, kesme yolu ve süresi çıkar. Tamamen çevrimdışı çalışır, dosya bilgisayardan çıkmaz.</div>
+</header>
+<main>
+  <div class="card">
+    <div id="drop"><b>CNC programlarını buraya sürükle</b> ya da tıklayıp seç (.nc, .txt, .mpf, uzantısız… birden çok dosya olur)</div>
+    <input type="file" id="fi" multiple style="display:none">
+    <textarea id="ta" placeholder="…veya program metnini buraya yapıştır"></textarea>
+    <div class="row">
+      <button id="bPaste">Yapıştırılanı analiz et</button>
+      <button id="bXls" class="ghost" disabled>Excel'e aktar (.xlsx)</button>
+      <button id="bClr" class="ghost">Temizle</button>
+      <span id="st" class="note"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Takım özeti (tüm programlar)</h2>
+    <div class="scroll" id="tTools"><span class="empty">Henüz program yüklenmedi.</span></div>
+  </div>
+  <div class="card">
+    <h2>Item detayı</h2>
+    <div class="scroll" id="tItems"><span class="empty">—</span></div>
+    <div class="note">
+      <b>Tanımlar:</b> Radyus ve malzeme item başındaki <code>RAD …</code> mesajından alınır. Takım/offset <code>T0313</code> → takım 03, offset 13.
+      Her <code>CHECK INSERT</code> yeni bir kesme geçişi başlatır; <b>Kesme geçişi</b> = içinde G95 ile kesme olan geçiş sayısı.
+      <b>Kesme yolu</b> = iş mili dönerken G95 modundaki G01/G02/G03 hareketlerinin uzunluğu (X çap kabul edilir, yaylar R ile hesaplanır).
+      <b>Kesme süresi</b> G96'da devir = S·12/(π·Ø), G92 S ile sınırlı (G21 varsa metrik formül). G94 hareketleri yaklaşma süresi olarak ayrı verilir.
+    </div>
+  </div>
+</main>
+<script>
+// ---- CNC program parser: tool / item / CHECK INSERT summary ----
+function parseProgram(text, opts) {
+  opts = opts || {};
+  const lines = text.split(/\r?\n/);
+  let metric = false;
+  const items = [];
+  let cur = null;          // current item
+  let pass = null;         // current pass within item
+  const st = { mode: 'G00', feedMode: 'G94', F: 0, S: 0, css: false, maxS: 0, spindle: false, X: null, Z: null, tool: null, offset: null };
+  const header = [];
+  let pendingRad = null, pendingMat = null;
+
+  function newPass() {
+    pass = { cutLen: 0, cutTime: 0, posLen: 0, posTime: 0, moves: 0 };
+    cur.passes.push(pass);
+  }
+  function startItem(no, desc, lineNo) {
+    cur = { item: no, desc: desc, radius: null, material: '', tool: null, offset: null, checkInsert: 0, passes: [], startLine: lineNo, offsetMsg: '' };
+    items.push(cur);
+    newPass();
+  }
+  function ensureItem(lineNo) { if (!cur) startItem('-', '(Item başlığı yok)', lineNo); }
+  function rpmAt(D) {
+    if (!st.css) return st.S;
+    const d = Math.abs(D || 0);
+    if (d < 1e-6) return st.maxS || st.S;
+    let r = metric ? (st.S * 1000) / (Math.PI * d) : (st.S * 12) / (Math.PI * d);
+    if (st.maxS > 0) r = Math.min(r, st.maxS);
+    return r;
+  }
+
+  lines.forEach(function (raw, idx) {
+    const lineNo = idx + 1;
+    // comments
+    const comments = [];
+    const code = raw.replace(/\(([^)]*)\)?/g, function (m, c) { comments.push(c); return ' '; }).replace(/;.*$/, '').toUpperCase();
+    comments.forEach(function (c) {
+      const u = c.toUpperCase();
+      const it = u.match(/ITEM\s*([\d.]+)\s*([^*]*)/);
+      if (it) { startItem(it[1], it[2].replace(/[*\s]+$/, '').trim(), lineNo); if (pendingRad != null) { cur.radius = pendingRad; cur.material = pendingMat; pendingRad = null; } return; }
+      const rd = u.match(/\bR(?:AD(?:IUS)?|ADYUS)\b\s*[:=]?\s*(\d*\.?\d+)\s*([A-Z]+)?/);
+      if (rd) {
+        const v = parseFloat(rd[1]);
+        if (cur && cur.radius == null) { cur.radius = v; cur.material = rd[2] || ''; }
+        else if (!cur) { pendingRad = v; pendingMat = rd[2] || ''; }
+        return;
+      }
+      if (/CHECK\s*INSERT/.test(u)) { ensureItem(lineNo); cur.checkInsert++; newPass(); return; }
+      const of = u.match(/OFFSET\s*(\d+)/);
+      if (of && cur && !cur.offsetMsg) cur.offsetMsg = of[1];
+      if (!cur) { const t = c.replace(/^\s*MSG\s*,?/i, '').trim(); if (t && !/^-+$/.test(t)) header.push(t); }
+    });
+
+    const words = {};
+    const gs = [], ms = [];
+    const re = /([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))/g;
+    let m;
+    const c2 = code.replace(/^\s*[%:]?\s*O?\d*\s*$/, '');
+    while ((m = re.exec(c2)) !== null) {
+      const L = m[1], v = parseFloat(m[2]);
+      if (L === 'G') gs.push(Math.round(v * 10) / 10);
+      else if (L === 'M') ms.push(Math.round(v));
+      else if (L === 'N' || L === 'O') { /* ignore */ }
+      else words[L] = m[2];
+    }
+    gs.forEach(function (g) {
+      if (g === 20) metric = false; else if (g === 21) metric = true;
+      else if (g === 0 || g === 1 || g === 2 || g === 3) st.mode = 'G0' + g;
+      else if (g === 94 || g === 98) st.feedMode = 'G94';
+      else if (g === 95 || g === 99) st.feedMode = 'G95';
+      else if (g === 96) st.css = true;
+      else if (g === 97) st.css = false;
+    });
+    const hasG = function (g) { return gs.indexOf(g) >= 0; };
+    if ('S' in words) {
+      if (hasG(92) || hasG(50)) st.maxS = parseFloat(words.S);
+      else st.S = parseFloat(words.S);
+    }
+    if ('F' in words) st.F = parseFloat(words.F);
+    if ('T' in words) {
+      const t = words.T.replace(/^[-+]/, '').split('.')[0];
+      let tool, off = null;
+      if (t.length >= 3) { tool = t.slice(0, t.length - 2); off = t.slice(-2); } else tool = t;
+      tool = String(parseInt(tool, 10)).padStart(2, '0');
+      ensureItem(lineNo);
+      if (!cur.tool) cur.tool = tool;
+      if (off != null && parseInt(off, 10) > 0 && !cur.offset) cur.offset = off;
+      st.tool = tool;
+    }
+    ms.forEach(function (mm) { if (mm === 3 || mm === 4) st.spindle = true; else if (mm === 5) st.spindle = false; });
+
+    // motion (skip G28/G92/G50 lines)
+    if (hasG(28) || hasG(92) || hasG(50) || hasG(4)) return;
+    const hasXZ = ('X' in words) || ('Z' in words) || ('U' in words) || ('W' in words);
+    if (!hasXZ) return;
+    let nx = st.X, nz = st.Z;
+    if ('X' in words) nx = parseFloat(words.X); else if ('U' in words && st.X != null) nx = st.X + parseFloat(words.U);
+    if ('Z' in words) nz = parseFloat(words.Z); else if ('W' in words && st.Z != null) nz = st.Z + parseFloat(words.W);
+    if (st.X == null || st.Z == null) { st.X = nx; st.Z = nz; return; }
+    const dr = (nx - st.X) / 2, dz = nz - st.Z;   // X = diameter
+    const chord = Math.sqrt(dr * dr + dz * dz);
+    let len = chord;
+    if ((st.mode === 'G02' || st.mode === 'G03') && 'R' in words) {
+      const R = parseFloat(words.R), aR = Math.abs(R);
+      if (aR > 0) {
+        let ang = 2 * Math.asin(Math.min(1, chord / (2 * aR)));
+        if (R < 0) ang = 2 * Math.PI - ang;
+        len = aR * ang;
+      }
+    }
+    if (len > 0 && st.mode !== 'G00') {
+      ensureItem(lineNo);
+      const Davg = (nx + st.X) / 2;
+      let tmin = 0;
+      if (st.feedMode === 'G95') { const r = rpmAt(Davg); tmin = (r > 0 && st.F > 0) ? len / (st.F * r) : 0; }
+      else tmin = st.F > 0 ? len / st.F : 0;
+      if (st.feedMode === 'G95' && st.spindle) { pass.cutLen += len; pass.cutTime += tmin; pass.moves++; }
+      else { pass.posLen += len; pass.posTime += tmin; }
+    }
+    st.X = nx; st.Z = nz;
+  });
+
+  // finalize: passes with cutting only
+  items.forEach(function (it) {
+    it.passes = it.passes.filter(function (p) { return p.cutLen > 0 || p.posLen > 0; });
+    it.cutPasses = it.passes.filter(function (p) { return p.cutLen > 0; }).length;
+    it.cutLen = it.passes.reduce(function (a, p) { return a + p.cutLen; }, 0);
+    it.cutTime = it.passes.reduce(function (a, p) { return a + p.cutTime; }, 0);
+    it.posTime = it.passes.reduce(function (a, p) { return a + p.posTime; }, 0);
+    if (!it.offset && it.offsetMsg) it.offset = it.offsetMsg.padStart(2, '0');
+  });
+  const real = items.filter(function (it) { return it.tool || it.cutLen > 0; });
+
+  // tool summary
+  const tools = {};
+  real.forEach(function (it) {
+    const k = it.tool || '?';
+    const t = tools[k] || (tools[k] = { tool: k, items: [], radii: [], offsets: [], checkInsert: 0, cutPasses: 0, cutLen: 0, cutTime: 0, posTime: 0 });
+    t.items.push(it.item);
+    if (it.radius != null && t.radii.indexOf(it.radius) < 0) t.radii.push(it.radius);
+    if (it.offset && t.offsets.indexOf(it.offset) < 0) t.offsets.push(it.offset);
+    t.checkInsert += it.checkInsert; t.cutPasses += it.cutPasses; t.cutLen += it.cutLen; t.cutTime += it.cutTime; t.posTime += it.posTime;
+  });
+  const toolList = Object.keys(tools).sort().map(function (k) { return tools[k]; });
+  return { items: real, tools: toolList, metric: metric, header: header };
+}
+if (typeof module !== 'undefined') module.exports = { parseProgram: parseProgram };
+
+
+// ---------- minimal XLSX writer (no external libs) ----------
+const CRC_T = (function(){ const t=new Uint32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c = c&1 ? 0xEDB88320^(c>>>1) : c>>>1; t[n]=c>>>0; } return t; })();
+function crc32(b){ let c=0xFFFFFFFF; for(let i=0;i<b.length;i++) c = CRC_T[(c^b[i])&0xFF]^(c>>>8); return (c^0xFFFFFFFF)>>>0; }
+function zip(files){ // files: [{name, data:Uint8Array}] stored, no compression
+  const enc=new TextEncoder(), parts=[], central=[]; let off=0;
+  files.forEach(f=>{
+    const nm=enc.encode(f.name), d=f.data, crc=crc32(d);
+    const h=new DataView(new ArrayBuffer(30));
+    h.setUint32(0,0x04034b50,true); h.setUint16(4,20,true); h.setUint16(6,0x0800,true); h.setUint16(8,0,true);
+    h.setUint16(10,0,true); h.setUint16(12,0x21,true); h.setUint32(14,crc,true); h.setUint32(18,d.length,true); h.setUint32(22,d.length,true);
+    h.setUint16(26,nm.length,true); h.setUint16(28,0,true);
+    parts.push(new Uint8Array(h.buffer), nm, d);
+    const c=new DataView(new ArrayBuffer(46));
+    c.setUint32(0,0x02014b50,true); c.setUint16(4,20,true); c.setUint16(6,20,true); c.setUint16(8,0x0800,true); c.setUint16(10,0,true);
+    c.setUint16(12,0,true); c.setUint16(14,0x21,true); c.setUint32(16,crc,true); c.setUint32(20,d.length,true); c.setUint32(24,d.length,true);
+    c.setUint16(28,nm.length,true); c.setUint32(42,off,true);
+    central.push(new Uint8Array(c.buffer), nm);
+    off += 30+nm.length+d.length;
+  });
+  const cs = central.reduce((a,b)=>a+b.length,0);
+  const e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true); e.setUint16(8,files.length,true); e.setUint16(10,files.length,true); e.setUint32(12,cs,true); e.setUint32(16,off,true);
+  return new Blob([...parts,...central,new Uint8Array(e.buffer)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+function xesc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function colName(i){ let s=''; i++; while(i>0){ const m=(i-1)%26; s=String.fromCharCode(65+m)+s; i=Math.floor((i-1)/26); } return s; }
+function sheetXml(rows, widths){
+  let x='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>';
+  widths.forEach((w,i)=>{ x+=`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`; });
+  x+='</cols><sheetData>';
+  rows.forEach((r,ri)=>{
+    x+=`<row r="${ri+1}">`;
+    r.forEach((v,ci)=>{
+      const ref=colName(ci)+(ri+1), s = ri===0 ? ' s="1"' : '';
+      if (v===null || v===undefined || v==='') return;
+      if (typeof v==='number' && isFinite(v)) x+=`<c r="${ref}"${s}><v>${v}</v></c>`;
+      else x+=`<c r="${ref}" t="inlineStr"${s}><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
+    });
+    x+='</row>';
+  });
+  return x+`</sheetData><autoFilter ref="A1:${colName(rows[0].length-1)}${rows.length}"/></worksheet>`;
+}
+function buildXlsx(sheets){
+  const enc=new TextEncoder(), f=[];
+  const ct='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+    + sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') + '</Types>';
+  f.push({name:'[Content_Types].xml', data:enc.encode(ct)});
+  f.push({name:'_rels/.rels', data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')});
+  f.push({name:'xl/workbook.xml', data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+    + sheets.map((s,i)=>`<sheet name="${xesc(s.name)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('') + '</sheets>'
+    + '<definedNames>' + sheets.map((s,i)=>`<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xesc(s.name)}'!$A$1:$${colName(s.rows[0].length-1)}$${s.rows.length}</definedName>`).join('') + '</definedNames></workbook>')});
+  f.push({name:'xl/_rels/workbook.xml.rels', data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')
+    + `<Relationship Id="rId${sheets.length+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`)});
+  f.push({name:'xl/styles.xml', data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F5FBF"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')});
+  sheets.forEach((s,i)=>f.push({name:`xl/worksheets/sheet${i+1}.xml`, data:enc.encode(sheetXml(s.rows, s.widths))}));
+  return zip(f);
+}
+
+// ---------- app ----------
+const programs = []; // {file, res}
+const $ = id => document.getElementById(id);
+const r3 = v => Math.round(v*1000)/1000, r2 = v => Math.round(v*100)/100;
+function unit(){ return programs.some(p=>p.res.metric) ? 'mm' : 'inch'; }
+
+function addProgram(name, text){
+  const res = parseProgram(text);
+  const prog = (res.header[0]||'').replace(/^ID,PROG,/,'').split(',')[0] || name;
+  programs.push({file:name, prog, res});
+  render();
+}
+function allItems(){
+  const out=[]; programs.forEach(p=>p.res.items.forEach(it=>out.push({p, it}))); return out;
+}
+function toolSummary(){
+  const T={};
+  allItems().forEach(({p,it})=>{
+    const k=it.tool||'?';
+    const t=T[k]||(T[k]={tool:k, radii:[], mats:[], offsets:[], items:[], progs:[], ci:0, passes:0, len:0, time:0, pos:0});
+    if(it.radius!=null && !t.radii.includes(it.radius)) t.radii.push(it.radius);
+    if(it.material && !t.mats.includes(it.material)) t.mats.push(it.material);
+    if(it.offset && !t.offsets.includes(it.offset)) t.offsets.push(it.offset);
+    t.items.push(it.item); if(!t.progs.includes(p.prog)) t.progs.push(p.prog);
+    t.ci+=it.checkInsert; t.passes+=it.cutPasses; t.len+=it.cutLen; t.time+=it.cutTime; t.pos+=it.posTime;
+  });
+  return Object.values(T).sort((a,b)=>a.tool.localeCompare(b.tool));
+}
+function render(){
+  const u=unit();
+  $('bXls').disabled = programs.length===0;
+  $('st').innerHTML = programs.length ? `${programs.length} program yüklendi: ` + programs.map(p=>`<span class="file">${xesc(p.prog)}</span>`).join(', ') : '';
+  if(!programs.length){ $('tTools').innerHTML='<span class="empty">Henüz program yüklenmedi.</span>'; $('tItems').innerHTML='<span class="empty">—</span>'; return; }
+  const ts=toolSummary();
+  let h=`<table><tr><th>Takım</th><th>Radyus(lar)</th><th>Malzeme</th><th>Offset(ler)</th><th class="n">Item sayısı</th><th>Itemler</th><th class="n">CHECK INSERT</th><th class="n">Kesme geçişi</th><th class="n">Kesme yolu (${u})</th><th class="n">Kesme süresi (dk)</th><th class="n">Yaklaşma G94 (dk)</th></tr>`;
+  ts.forEach(t=>{ h+=`<tr><td><b>T${xesc(t.tool)}</b></td><td>${t.radii.map(r=>'R'+r).join(', ')||'<span class="warn">yok</span>'}</td><td>${xesc(t.mats.join(', '))}</td><td>${t.offsets.join(', ')}</td><td class="n">${t.items.length}</td><td>${xesc(t.items.join(', '))}</td><td class="n">${t.ci}</td><td class="n">${t.passes}</td><td class="n">${r3(t.len)}</td><td class="n">${r2(t.time)}</td><td class="n">${r2(t.pos)}</td></tr>`; });
+  const tot=ts.reduce((a,t)=>({ci:a.ci+t.ci,p:a.p+t.passes,l:a.l+t.len,tm:a.tm+t.time,ps:a.ps+t.pos}),{ci:0,p:0,l:0,tm:0,ps:0});
+  h+=`<tr style="font-weight:600;background:#f7f9fc"><td>TOPLAM</td><td></td><td></td><td></td><td class="n">${allItems().length}</td><td></td><td class="n">${tot.ci}</td><td class="n">${tot.p}</td><td class="n">${r3(tot.l)}</td><td class="n">${r2(tot.tm)}</td><td class="n">${r2(tot.ps)}</td></tr></table>`;
+  $('tTools').innerHTML=h;
+  let g=`<table><tr><th>Program</th><th>Item</th><th>Açıklama</th><th>Takım</th><th>Offset</th><th class="n">Radyus</th><th>Malzeme</th><th class="n">CHECK INSERT</th><th class="n">Kesme geçişi</th><th>Geçiş başına yol (${u})</th><th class="n">Kesme yolu (${u})</th><th class="n">Kesme süresi (dk)</th><th class="n">Satır</th></tr>`;
+  allItems().forEach(({p,it})=>{ g+=`<tr><td>${xesc(p.prog)}</td><td>${xesc(it.item)}</td><td>${xesc(it.desc)}</td><td>T${xesc(it.tool||'?')}</td><td>${it.offset||''}</td><td class="n">${it.radius!=null?it.radius:'<span class="warn">yok</span>'}</td><td>${xesc(it.material)}</td><td class="n">${it.checkInsert}</td><td class="n">${it.cutPasses}</td><td>${it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / ')}</td><td class="n">${r3(it.cutLen)}</td><td class="n">${r2(it.cutTime)}</td><td class="n">${it.startLine}</td></tr>`; });
+  $('tItems').innerHTML=g+'</table>';
+}
+function exportXlsx(){
+  const u=unit(), ts=toolSummary();
+  const s1=[['Takım','Radyus(lar)','Malzeme','Offset(ler)','Item sayısı','Itemler','Programlar','CHECK INSERT','Kesme geçişi',`Kesme yolu (${u})`,'Kesme süresi (dk)','Yaklaşma G94 (dk)']];
+  ts.forEach(t=>s1.push(['T'+t.tool, t.radii.join(', '), t.mats.join(', '), t.offsets.join(', '), t.items.length, t.items.join(', '), t.progs.join(', '), t.ci, t.passes, r3(t.len), r2(t.time), r2(t.pos)]));
+  const s2=[['Program','Dosya','Item','Açıklama','Takım','Offset','Radyus','Malzeme','CHECK INSERT','Kesme geçişi','Geçiş başına yol',`Kesme yolu (${u})`,'Kesme süresi (dk)','Yaklaşma G94 (dk)','Başlangıç satırı']];
+  allItems().forEach(({p,it})=>s2.push([p.prog,p.file,it.item,it.desc,'T'+(it.tool||'?'),it.offset||'',it.radius,it.material,it.checkInsert,it.cutPasses,it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / '),r3(it.cutLen),r2(it.cutTime),r2(it.posTime),it.startLine]));
+  const blob=buildXlsx([{name:'Takım Özeti',rows:s1,widths:[9,14,12,12,11,22,24,13,13,15,16,17]},{name:'Item Detayı',rows:s2,widths:[24,22,8,22,8,8,9,11,13,13,24,15,16,17,14]}]);
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download = (programs.length===1 ? programs[0].prog.replace(/[^\w.-]+/g,'_') : 'CNC_Takim_Analizi') + '_takim_analizi.xlsx';
+  document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},500);
+}
+function readFiles(list){ [...list].forEach(f=>{ const r=new FileReader(); r.onload=()=>addProgram(f.name, r.result); r.readAsText(f); }); }
+const dz=$('drop');
+dz.onclick=()=>$('fi').click();
+$('fi').onchange=e=>{ readFiles(e.target.files); e.target.value=''; };
+['dragenter','dragover'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault(); dz.classList.add('over');}));
+['dragleave','drop'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault(); dz.classList.remove('over');}));
+dz.addEventListener('drop',e=>readFiles(e.dataTransfer.files));
+$('bPaste').onclick=()=>{ const t=$('ta').value.trim(); if(t){ addProgram('Yapıştırılan '+(programs.length+1), t); $('ta').value=''; } };
+$('bXls').onclick=exportXlsx;
+$('bClr').onclick=()=>{ programs.length=0; render(); };
+</script>
+</body>
+</html>
