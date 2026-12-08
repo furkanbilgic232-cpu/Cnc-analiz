@@ -55,6 +55,8 @@
   .settings { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:10px 16px; }
   .settings label { display:flex; flex-direction:column; font-size:12px; color:var(--mute); gap:3px; }
   .settings input { font:inherit; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:5px 8px; width:100%; }
+  input.ed { width:78px; font:inherit; font-size:12px; border:1px solid var(--line); border-radius:5px; padding:2px 5px; text-align:right; }
+  input.ed.chg { background:#fff4d6; border-color:#e0a800; font-weight:700; }
   input.life { width:70px; font:inherit; font-size:12px; border:1px solid var(--line); border-radius:5px; padding:2px 5px; text-align:right; }
 
   /* KPI */
@@ -167,7 +169,9 @@
   </div>
 
   <div class="card">
-    <h2>Item detayı <span class="hint">Takım: <select id="fTool"><option value="">Tümü</option></select></span></h2>
+    <h2>Item detayı <span class="hint">Takım: <select id="fTool"><option value="">Tümü</option></select></span>
+      <span class="hint">Kesme hızı ve ana F kutularını değiştir → tüm süreler yeniden hesaplanır</span>
+      <span id="ovInfo" class="hint"></span> <button id="bReset" class="ghost" style="display:none;padding:3px 10px;font-size:12px">Değişiklikleri geri al</button></h2>
     <div class="scroll" id="tItems"><span class="empty">—</span></div>
     <div class="note">
       <p><b>Tanımlar:</b> Radyus ve malzeme item başındaki <code>RAD …</code> mesajından alınır. Takım/offset <code>T0313</code> → takım 03, offset 13.
@@ -207,7 +211,7 @@ function parseProgram(text, opts) {
   function startItem(no, desc, lineNo) {
     cur = { item: no, desc: desc, radius: null, material: '', tool: null, offset: null, checkInsert: 0, passes: [], startLine: lineNo, endLine: lineNo, offsetMsg: '',
             toolCalls: 0, toolChanges: 0, g28: 0, m00: 0, m01: 0, dwell: 0, spindleOffFeed: 0, noSpeedCut: 0,
-            rpmMin: Infinity, rpmMax: 0, vcMin: Infinity, vcMax: 0, fMin: Infinity, fMax: 0, maxS: 0, css: false, vc: [] };
+            rpmMin: Infinity, rpmMax: 0, vcMin: Infinity, vcMax: 0, fMin: Infinity, fMax: 0, maxS: 0, css: false, vc: [], moves: [], fLen: {}, sLen: {} };
     items.push(cur);
     newPass();
   }
@@ -372,6 +376,11 @@ function parseProgram(text, opts) {
           if (st.F > 0) { cur.fMin = Math.min(cur.fMin, st.F); cur.fMax = Math.max(cur.fMax, st.F); }
           if (st.css) { cur.css = true; if (cur.vc.indexOf(st.S) < 0) cur.vc.push(st.S); }
           if (st.maxS > cur.maxS) cur.maxS = st.maxS;
+          // süre yeniden hesabı için hareketi sakla; ana F / ana S = en uzun kesme yolundaki değer
+          const thread = st.mode === 'G32';
+          cur.moves.push({ len: len, x0: st.X, x1: nx, F: st.F, S: st.S, css: st.css, maxS: st.maxS, thread: thread });
+          if (!thread && st.F > 0) cur.fLen[st.F] = (cur.fLen[st.F] || 0) + len;
+          if (st.S > 0) { const sk = (st.css ? 'c' : 'r') + st.S; cur.sLen[sk] = (cur.sLen[sk] || 0) + len; }
         } else {
           let tmin = 0;
           if (perRev) { cur.spindleOffFeed++; }                    // G95 ama iş mili duruyor
@@ -395,12 +404,34 @@ function parseProgram(text, opts) {
     if (!isFinite(it.rpmMin)) it.rpmMin = 0;
     if (!isFinite(it.vcMin)) it.vcMin = 0;
     if (!isFinite(it.fMin)) it.fMin = 0;
+    const top = function (o) { let b = null, bl = -1; Object.keys(o).forEach(function (k) { if (o[k] > bl) { bl = o[k]; b = k; } }); return b; };
+    const fk = top(it.fLen), sk = top(it.sLen);
+    it.mainF = fk != null ? parseFloat(fk) : 0;
+    it.mainCss = sk != null ? sk[0] === 'c' : false;
+    it.mainS = sk != null ? parseFloat(sk.slice(1)) : 0;
+    it.metric = metric;
+    delete it.fLen; delete it.sLen;
     if (!it.offset && it.offsetMsg) it.offset = it.offsetMsg.padStart(2, '0');
   });
   const real = items.filter(function (it) { return it.tool || it.cutLen > 0; });
   return { items: real, metric: metric, header: header, warn: progWarn, rapidRate: rapidRate };
 }
-if (typeof module !== 'undefined') module.exports = { parseProgram: parseProgram };
+// tek bir kesme hareketinin süresi (dk), verilen F ve S ile (G96'da çap boyunca 12 adım)
+function moveTime(mv, F, S, metric) {
+  const n = (mv.css && Math.abs(mv.x1 - mv.x0) > 1e-9) ? 12 : 1;
+  let t = 0, clamp = 0;
+  for (let i = 0; i < n; i++) {
+    const d = Math.abs(mv.x0 + (mv.x1 - mv.x0) * (i + 0.5) / n);
+    let r, c = false;
+    if (!mv.css) r = S;
+    else if (d < 1e-6) { r = mv.maxS || S; c = mv.maxS > 0; }
+    else { r = metric ? (S * 1000) / (Math.PI * d) : (S * 12) / (Math.PI * d); if (mv.maxS > 0 && r > mv.maxS) { r = mv.maxS; c = true; } }
+    const dt = (r > 0 && F > 0) ? (mv.len / n) / (F * r) : 0;
+    t += dt; if (c) clamp += dt;
+  }
+  return { t: t, clamp: clamp };
+}
+if (typeof module !== 'undefined') module.exports = { parseProgram: parseProgram, moveTime: moveTime };
 
 
 // ---------- küçük XLSX yazıcı (harici kütüphane yok) ----------
@@ -500,10 +531,26 @@ function pct(a,b){ return b>0 ? Math.round(a/b*100) : 0; }
 function rng(a,b,d){ if(!(b>0)) return '—'; const f=v=>Number(v.toFixed(d)); return f(a)===f(b) ? String(f(a)) : `${f(a)}–${f(b)}`; }
 const r3 = v => Math.round(v*1000)/1000;
 
+// kullanıcının değiştirdiği ana F (ovF) / ana kesme hızı (ovS) ile kesme süresi
+function effF(it){ return it.ovF!=null ? it.ovF : it.mainF; }
+function effS(it){ return it.ovS!=null ? it.ovS : it.mainS; }
+function effCut(it){
+  if(it._eff) return it._eff;
+  if(it.ovF==null && it.ovS==null) return it._eff={t:it.cutTime, clamp:it.clampTime};
+  let t=0, c=0;
+  it.moves.forEach(mv=>{
+    const F = (it.ovF!=null && !mv.thread && mv.F===it.mainF) ? it.ovF : mv.F;
+    const Sv = (it.ovS!=null && mv.S===it.mainS && mv.css===it.mainCss) ? it.ovS : mv.S;
+    const q=moveTime(mv, F, Sv, it.metric); t+=q.t; c+=q.clamp;
+  });
+  return it._eff={t, clamp:c};
+}
+function sTxt(it, v){ return it.mainCss ? String(v) : `${v} dev/dk`; }
+function itemById(id){ const [a,b]=id.split(':').map(Number); return programs[a] && programs[a].res.items[b]; }
 // item bazında süre kalemleri (dk)
 function itemTimes(it){
   return {
-    cut: it.cutTime,
+    cut: effCut(it).t,
     idle: it.idleTime,
     rapid: it.rapidTime,
     tc: (it.toolChanges*S.tc + it.g28*S.g28)/60,
@@ -520,22 +567,25 @@ function addProgram(name, text){
   programs.push({file:name, prog, text, res});
   render();
 }
-function reparse(){ programs.forEach(p=>p.res = parseProgram(p.text, { rapid:S.rapid })); }
-function allItems(){ const out=[]; programs.forEach(p=>p.res.items.forEach(it=>out.push({p, it}))); return out; }
+function reparse(){ programs.forEach(p=>{ const old=p.res.items; p.res = parseProgram(p.text, { rapid:S.rapid });
+  if(old.length===p.res.items.length) p.res.items.forEach((it,i)=>{ if(old[i].ovF!=null) it.ovF=old[i].ovF; if(old[i].ovS!=null) it.ovS=old[i].ovS; }); }); }
+function allItems(){ const out=[]; programs.forEach((p,pi)=>p.res.items.forEach((it,ii)=>{ it._id=pi+':'+ii; out.push({p, it}); })); return out; }
 
 function toolSummary(){
   const T={};
   allItems().forEach(({p,it})=>{
     const k=tkey(it);
     const t=T[k]||(T[k]={tool:k, inserts:0, radii:[], mats:[], offsets:[], items:[], progs:[], ci:0, passes:0, calls:0, changes:0, g28:0, m00:0,
-      len:0, idleLen:0, rapidLen:0, clamp:0, rpmMin:Infinity, rpmMax:0, vcMin:Infinity, vcMax:0, fMin:Infinity, fMax:0, vc:[], maxS:0, noRad:0, t:zeroT()});
+      len:0, idleLen:0, rapidLen:0, clamp:0, rpmMin:Infinity, rpmMax:0, vcMin:Infinity, vcMax:0, fMin:Infinity, fMax:0, vc:[], fs:[], ss:[], maxS:0, noRad:0, t:zeroT()});
     if(it.radius!=null && !t.radii.includes(it.radius)) t.radii.push(it.radius);
     if(it.radius==null) t.noRad++;
     if(it.material && !t.mats.includes(it.material)) t.mats.push(it.material);
     if(it.offset && !t.offsets.includes(it.offset)) t.offsets.push(it.offset);
     t.items.push(it.item); if(!t.progs.includes(p.prog)) t.progs.push(p.prog);
     t.ci+=it.checkInsert; t.passes+=it.cutPasses; t.calls+=it.toolCalls; t.changes+=it.toolChanges; t.g28+=it.g28; t.m00+=it.m00;
-    t.len+=it.cutLen; t.idleLen+=it.idleLen; t.rapidLen+=it.rapidLen; t.clamp+=it.clampTime;
+    t.len+=it.cutLen; t.idleLen+=it.idleLen; t.rapidLen+=it.rapidLen; t.clamp+=effCut(it).clamp;
+    if(effF(it)>0 && !t.fs.includes(effF(it))) t.fs.push(effF(it));
+    if(effS(it)>0 && !t.ss.includes(sTxt(it,effS(it)))) t.ss.push(sTxt(it,effS(it)));
     if(it.rpmMax>0){ t.rpmMin=Math.min(t.rpmMin,it.rpmMin); t.rpmMax=Math.max(t.rpmMax,it.rpmMax); }
     if(it.vcMax>0){ t.vcMin=Math.min(t.vcMin,it.vcMin); t.vcMax=Math.max(t.vcMax,it.vcMax); }
     if(it.fMax>0){ t.fMin=Math.min(t.fMin,it.fMin); t.fMax=Math.max(t.fMax,it.fMax); }
@@ -632,9 +682,10 @@ function segs(t, scale, label){
 }
 // yeniden çizimde odağı kaybetmemek için (kenar ömrü kutuları tablo ile yeniden oluşur)
 function rerender(){ setTimeout(()=>{
-  const a=document.activeElement, life=a && a.dataset ? a.dataset.life : null;
+  const a=document.activeElement, d=a && a.dataset ? a.dataset : {};
+  const sel = d.life!=null ? `input[data-life="${CSS.escape(d.life)}"]` : d.ed!=null ? `input[data-ed="${CSS.escape(d.ed)}"][data-f="${d.f}"]` : null;
   render();
-  if(life!=null){ const el=document.querySelector(`input[data-life="${CSS.escape(life)}"]`); if(el){ el.focus(); el.select(); } }
+  if(sel){ const el=document.querySelector(sel); if(el){ el.focus(); el.select(); } }
 },0); }
 // en uzun N değeri kırmızı göstermek için eşik (satır azsa N küçülür)
 function longThr(vals){ const v=vals.filter(x=>x>0).sort((a,b)=>b-a); if(v.length<2) return Infinity; const n=Math.min(5, Math.ceil(v.length/3)); return v[n-1]; }
@@ -661,7 +712,7 @@ function render(){
   const k=(l,v,s)=>`<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s||''}</div></div>`;
   $('kpis').innerHTML =
       k('Çevrim süresi', ft(gt), `${gt.toFixed(2).replace('.', ',')} dk`)
-    + k('Kesme süresi', ft(grand.cut), `çevrimde pay %${pct(grand.cut,gt)}`)
+    + k('Kesme süresi', ft(grand.cut), `çevrimde pay %${pct(grand.cut,gt)}` + (allItems().some(({it})=>it.ovF!=null||it.ovS!=null) ? ` · program: ${ft(allItems().reduce((a,{it})=>a+it.cutTime,0))}` : ''))
     + k('Boşta süre', ft(grand.idle+grand.rapid), `hızlı ${ft(grand.rapid)} · ilerleme ${ft(grand.idle)}`)
     + k('Takım değişimi', changes, `${ts.length} takım/offset · ${ft(grand.tc)}`)
     + k('Kullanılan uç', ts.reduce((a,t)=>a+t.inserts,0), `parça başı · her takımda CHECK INSERT + 1`)
@@ -696,7 +747,7 @@ function render(){
     <th class="n sep">Yol (${u})</th><th class="n">Süre</th>
     <th class="n sep">Yol (${u})</th><th class="n">Süre</th>
     <th class="n sep">Değişim + bekleme</th><th class="n">Takım süresi</th><th class="n">Pay</th>
-    <th class="n sep">Kesme hızı (${vcUnit()})</th><th class="n">F (${u}/dev)</th>
+    <th class="n sep">Ana kesme hızı (${vcUnit()})</th><th class="n">Ana F (${u}/dev)</th>
     <th class="n sep" title="Bir kesme kenarının dayandığı kesme süresi (dk)">Kenar ömrü (dk)</th><th class="n">Parça / kenar</th></tr></thead><tbody>`;
   const thC=longThr(ts.map(t=>t.t.cut)), thT=longThr(ts.map(t=>t.total));
   ts.forEach(t=>{
@@ -706,7 +757,7 @@ function render(){
       <td class="n sep">${fl(t.len)}</td><td class="n${lc(t.t.cut,thC)}"><b>${ft(t.t.cut)}</b></td>
       <td class="n sep">${fl(t.idleLen)}</td><td class="n">${ft(t.t.idle)}</td>
       <td class="n sep">${ft(t.t.tc+t.t.stop)}</td><td class="n${lc(t.total,thT)}"><b>${ft(t.total)}</b></td><td class="n">%${pct(t.total,gt)}</td>
-      <td class="n sep" title="Devir: ${rng(t.rpmMin,t.rpmMax,0)} dev/dk">${rng(t.vcMin,t.vcMax,0)}</td><td class="n">${rng(t.fMin,t.fMax,4)}</td>
+      <td class="n sep" title="Gerçek kesme hızı: ${rng(t.vcMin,t.vcMax,0)} ${vcUnit()} · devir ${rng(t.rpmMin,t.rpmMax,0)} dev/dk (orijinal program)">${t.ss.join(' / ')||'—'}</td><td class="n">${t.fs.join(' / ')||'—'}</td>
       <td class="n sep"><input class="life" type="number" min="0" step="any" data-life="${xesc(t.tool)}" value="${LIFE[t.tool]||''}" placeholder="—"></td><td class="n">${ppe!=null?Math.floor(ppe):'—'}</td></tr>`;
   });
   const sm=k=>ts.reduce((a,t)=>a+t[k],0);
@@ -735,9 +786,9 @@ function render(){
     <th class="n sep">CHECK INSERT</th><th class="n" title="CHECK INSERT + 1">Kullanılan uç</th><th>Uç başına yol (${u})</th><th class="n">Yol (${u})</th><th class="n">Süre</th>
     <th class="n sep">İlerleme süre</th>
     <th class="n sep">Değişim / bekleme</th><th class="n">Item süresi</th>
-    <th class="n sep">Kesme hızı (${vcUnit()})</th><th class="n">F (${u}/dev)</th><th class="n sep">Satır</th></tr></thead><tbody>`;
+    <th class="n sep" title="Değiştirilebilir. G97 (sabit devir) itemlerde değer dev/dk'dır.">Kesme hızı (${vcUnit()}) ✎</th><th class="n" title="Değiştirilebilir. Ana kesme F'si = en uzun kesme yolundaki F; çıkış/geri çekme F'leri değişmez.">Ana F (${u}/dev) ✎</th><th class="n sep">Satır</th></tr></thead><tbody>`;
   const rows=allItems().filter(({it})=>!toolFilter || tkey(it)===toolFilter);
-  const iC=longThr(rows.map(({it})=>it.cutTime)), iT=longThr(rows.map(({it})=>totT(itemTimes(it))));
+  const iC=longThr(rows.map(({it})=>effCut(it).t)), iT=longThr(rows.map(({it})=>totT(itemTimes(it))));
   const st={ci:0, uc:0, len:0, t:zeroT()};
   rows.forEach(({p,it})=>{
     const tt=itemTimes(it), tot=totT(tt);
@@ -747,12 +798,17 @@ function render(){
       <td class="n sep">${it.checkInsert}</td><td class="n">${it.checkInsert+1}</td><td>${it.passes.filter(q=>q.cutLen>0).map(q=>fl(q.cutLen)).join(' / ')}</td><td class="n">${fl(it.cutLen)}</td><td class="n${lc(tt.cut,iC)}"><b>${ft(tt.cut)}</b></td>
       <td class="n sep">${ft(tt.idle)}</td>
       <td class="n sep" title="${xesc(extra.join(', '))}">${ft(tt.tc+tt.stop)}</td><td class="n${lc(tot,iT)}"><b>${ft(tot)}</b></td>
-      <td class="n sep" title="Devir: ${rng(it.rpmMin,it.rpmMax,0)} dev/dk">${rng(it.vcMin,it.vcMax,0)}</td><td class="n">${rng(it.fMin,it.fMax,4)}</td><td class="n sep">${it.startLine}–${it.endLine}</td></tr>`;
+      <td class="n sep">${it.mainS>0?`<input class="ed${it.ovS!=null?' chg':''}" type="number" min="0" step="any" data-ed="${it._id}" data-f="S" value="${effS(it)}" title="Program: ${xesc(sTxt(it,it.mainS))} · gerçek kesme hızı ${rng(it.vcMin,it.vcMax,0)} ${vcUnit()}, devir ${rng(it.rpmMin,it.rpmMax,0)} dev/dk">${it.mainCss?'':' <span class="dim">dev/dk</span>'}`:'—'}</td>
+      <td class="n">${it.mainF>0?`<input class="ed${it.ovF!=null?' chg':''}" type="number" min="0" step="any" data-ed="${it._id}" data-f="F" value="${effF(it)}" title="Program: ${it.mainF}${it.fMax>it.fMin?` · tüm F değerleri ${rng(it.fMin,it.fMax,4)}`:''}">`:'—'}</td><td class="n sep">${it.startLine}–${it.endLine}</td></tr>`;
   });
   g+=`<tr class="tot"><td>TOPLAM${toolFilter?' (T'+xesc(toolFilter)+')':''}</td><td></td><td class="n">${rows.length} item</td><td></td><td></td><td></td>
     <td class="n sep">${st.ci}</td><td class="n">${st.uc}</td><td></td><td class="n">${fl(st.len)}</td><td class="n">${ft(st.t.cut)}</td>
     <td class="n sep">${ft(st.t.idle)}</td><td class="n sep">${ft(st.t.tc+st.t.stop)}</td><td class="n">${ft(totT(st.t))}</td><td class="sep"></td><td></td><td class="sep"></td></tr>`;
   $('tItems').innerHTML=g+'</tbody></table>';
+  const ov=allItems().filter(({it})=>it.ovF!=null || it.ovS!=null);
+  const diff=ov.reduce((a,{it})=>a+it.cutTime-effCut(it).t,0);
+  $('ovInfo').innerHTML = ov.length ? `<b style="color:var(--ink)">${ov.length} itemde değişiklik</b> · kesme süresi ${diff>=0?'<b style="color:var(--good)">−':'<b style="color:var(--crit)">+'}${fs(Math.abs(diff))}</b> / parça, partide ${diff>=0?'−':'+'}${ft(Math.abs(diff)*S.lot)}` : '';
+  $('bReset').style.display = ov.length ? '' : 'none';
 }
 
 // ---------------- Excel ----------------
@@ -762,16 +818,16 @@ function exportXlsx(){
   const vu=vcUnit();
   const s1=[['Takım','Radyus(lar)','Malzeme','Item sayısı','Itemler','Programlar','CHECK INSERT','Kullanılan uç',
     `Kesme yolu (${u})`,'Kesme süresi',`Boşta ilerleme yolu (${u})`,'Boşta ilerleme süresi','Değişim/G28 süresi','Bekleme süresi','Takım toplam süresi','Çevrim payı',
-    `Kesme hızı min (${vu})`,`Kesme hızı max (${vu})`,`F min (${u}/dev)`,`F max (${u}/dev)`,'Kenar ömrü (dk)','Parça/kenar']];
+    `Ana kesme hızı (${vu})`,`Ana F (${u}/dev)`,'Kenar ömrü (dk)','Parça/kenar']];
   ts.forEach(t=>{ const ppe=partsPerEdge(t); s1.push(['T'+t.tool, t.radii.join(', '), t.mats.join(', '), t.items.length, t.items.join(', '), t.progs.join(', '), t.ci, t.inserts,
     r3(t.len), T(t.t.cut), r3(t.idleLen), T(t.t.idle), T(t.t.tc), T(t.t.stop), T(t.total), P(gt>0?t.total/gt:0),
-    Math.round(t.vcMin), Math.round(t.vcMax), t.fMin, t.fMax, parseFloat(LIFE[t.tool])||'', ppe!=null?Math.floor(ppe):'']); });
+    t.ss.join(' / '), t.fs.join(' / '), parseFloat(LIFE[t.tool])||'', ppe!=null?Math.floor(ppe):'']); });
   s1.push(['TOPLAM','','',allItems().length,'','',ts.reduce((a,t)=>a+t.ci,0),ts.reduce((a,t)=>a+t.inserts,0),r3(ts.reduce((a,t)=>a+t.len,0)),T(grand.cut),'',T(grand.idle),T(grand.tc),T(grand.stop),T(gt),P(1)]);
   const s2=[['Program','Dosya','Item','Açıklama','Takım','Radyus','Malzeme','CHECK INSERT','Kullanılan uç','Uç başına yol',`Kesme yolu (${u})`,'Kesme süresi',
-    `Boşta ilerleme yolu (${u})`,'Boşta ilerleme süresi','G28','G04 (sn)','M00','Değişim/bekleme süresi','Item süresi',`Kesme hızı min (${vu})`,`Kesme hızı max (${vu})`,'F min','F max','Başlangıç satırı','Bitiş satırı']];
+    `Boşta ilerleme yolu (${u})`,'Boşta ilerleme süresi','G28','G04 (sn)','M00','Değişim/bekleme süresi','Item süresi',`Kesme hızı program (${vu})`,`Kesme hızı yeni (${vu})`,`Ana F program (${u}/dev)`,`Ana F yeni (${u}/dev)`,'Başlangıç satırı','Bitiş satırı']];
   allItems().forEach(({p,it})=>{ const tt=itemTimes(it); s2.push([p.prog,p.file,it.item,it.desc,'T'+tkey(it),it.radius,it.material,it.checkInsert,it.checkInsert+1,
     it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / '),r3(it.cutLen),T(tt.cut),r3(it.idleLen),T(tt.idle),it.g28,Math.round(it.dwell*10)/10,it.m00,
-    T(tt.tc+tt.stop),T(totT(tt)),Math.round(it.vcMin),Math.round(it.vcMax),it.fMin,it.fMax,it.startLine,it.endLine]); });
+    T(tt.tc+tt.stop),T(totT(tt)),it.mainS?sTxt(it,it.mainS):'',it.ovS!=null?sTxt(it,it.ovS):'',it.mainF||'',it.ovF!=null?it.ovF:'',it.startLine,it.endLine]); });
   const s3=[['Program','Dosya','Item','Takım','Takım değişimi',...CATS.map(c=>c.n),'Çevrim süresi','Kesme oranı',`Parti süresi (${S.lot})`]];
   programs.forEach(p=>{ const s=progSummary(p); s3.push([p.prog,p.file,s.items,s.tools,s.changes,...CATS.map(c=>T(s.t[c.k])),T(s.total),P(s.total>0?s.t.cut/s.total:0),T(s.total*S.lot)]); });
   const strip=s=>String(s).replace(/<[^>]+>/g,'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"');
@@ -813,6 +869,10 @@ $('tTools').addEventListener('change',e=>{ const t=e.target.dataset && e.target.
 $('tTools').addEventListener('click',e=>{ if(e.target.tagName==='INPUT') return; const tr=e.target.closest('tr[data-tool]'); if(!tr) return;
   toolFilter = toolFilter===tr.dataset.tool ? '' : tr.dataset.tool; render(); if(toolFilter) $('tItems').scrollIntoView({behavior:'smooth', block:'start'}); });
 $('fTool').onchange=e=>{ toolFilter=e.target.value; render(); };
+$('tItems').addEventListener('change',e=>{ const d=e.target.dataset; if(!d || d.ed==null) return; const it=itemById(d.ed); if(!it) return;
+  const v=parseFloat(e.target.value), key=d.f==='F'?'ovF':'ovS', orig=d.f==='F'?it.mainF:it.mainS;
+  if(v>0 && Math.abs(v-orig)>1e-9) it[key]=v; else delete it[key]; it._eff=null; rerender(); });
+$('bReset').onclick=()=>{ allItems().forEach(({it})=>{ delete it.ovF; delete it.ovS; it._eff=null; }); render(); };
 
 // tooltip
 const tip=$('tip');
