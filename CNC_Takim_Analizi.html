@@ -11,7 +11,7 @@
   header { padding:18px 24px 6px; }
   h1 { margin:0; font-size:20px; }
   .sub { color:var(--mute); margin-top:2px; }
-  main { padding:12px 24px 40px; max-width:1300px; }
+  main { padding:12px 24px 40px; max-width:1900px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
   #drop { border:2px dashed #b9c4d3; border-radius:10px; padding:26px; text-align:center; color:var(--mute); cursor:pointer; transition:.15s; }
   #drop.over { border-color:var(--acc); background:var(--acc2); color:var(--acc); }
@@ -32,12 +32,14 @@
   .note { color:var(--mute); font-size:12px; margin-top:8px; }
   .empty { color:var(--mute); }
   .warn { color:#a35a00; }
+  th.z { background:#2e7d32; color:#fff; } td.z { background:#e8f5e9; color:#1b5e20; }
+  th.x { background:#c62828; color:#fff; } td.x { background:#fdecea; color:#b71c1c; }
 </style>
 </head>
 <body>
 <header>
   <h1>CNC Takım Kullanım Analizi</h1>
-  <div class="sub">Programı yükle: her takım için radyus, offset, CHECK INSERT sayısı, kesme geçişi, kesme yolu ve süresi çıkar. Tamamen çevrimdışı çalışır, dosya bilgisayardan çıkmaz.</div>
+  <div class="sub">Programı yükle: her takım için radyus, offset, CHECK INSERT sayısı, kesme geçişi, kesme yolu, süresi ve kesilen min/max Z (yeşil) ve X (kırmızı) değerlerini çıkar. Tamamen çevrimdışı çalışır, dosya bilgisayardan çıkmaz.</div>
 </header>
 <main>
   <div class="card">
@@ -63,7 +65,10 @@
       <b>Tanımlar:</b> Radyus ve malzeme item başındaki <code>RAD …</code> mesajından alınır. Takım/offset <code>T0313</code> → takım 03, offset 13.
       Her <code>CHECK INSERT</code> yeni bir kesme geçişi başlatır; <b>Kesme geçişi</b> = içinde G95 ile kesme olan geçiş sayısı.
       <b>Kesme yolu</b> = iş mili dönerken G95 modundaki G01/G02/G03 hareketlerinin uzunluğu (X çap kabul edilir, yaylar R ile hesaplanır).
-      <b>Kesme süresi</b> G96'da devir = S·12/(π·Ø), G92 S ile sınırlı (G21 varsa metrik formül). G94 hareketleri yaklaşma süresi olarak ayrı verilir.
+      <b>Kesme süresi</b> G96'da devir = S·12/(π·Ø), G92 S ile sınırlı (G21 varsa metrik formül). G94 hareketleri yaklaşma süresi olarak ayrı verilir.<br>
+      <b>Kesilen Z / X aralığı:</b> yalnız kesme hareketlerinin (G95 + iş mili dönerken) uç noktaları ve yayların taşma noktaları alınır.
+      <span style="color:#2e7d32;font-weight:600">Z</span> program sıfırına göredir (Z0 = parça oturma düzlemi, makine referansı).
+      <span style="color:#c62828;font-weight:600">X</span> çaptır (Ø), merkez = tezgah ve parça ekseni (X0).
     </div>
   </div>
 </main>
@@ -81,13 +86,20 @@ function parseProgram(text, opts) {
   let pendingRad = null, pendingMat = null;
 
   function newPass() {
-    pass = { cutLen: 0, cutTime: 0, posLen: 0, posTime: 0, moves: 0 };
+    pass = { cutLen: 0, cutTime: 0, posLen: 0, posTime: 0, moves: 0, zMin: null, zMax: null, xMin: null, xMax: null };
     cur.passes.push(pass);
   }
   function startItem(no, desc, lineNo) {
     cur = { item: no, desc: desc, radius: null, material: '', tool: null, offset: null, checkInsert: 0, passes: [], startLine: lineNo, offsetMsg: '' };
     items.push(cur);
     newPass();
+  }
+  // track cut extents: x = diameter (Ø, centre = 0), z from part seating plane (Z0)
+  function ext(o, x, z) {
+    if (o.xMin == null || x < o.xMin) o.xMin = x;
+    if (o.xMax == null || x > o.xMax) o.xMax = x;
+    if (o.zMin == null || z < o.zMin) o.zMin = z;
+    if (o.zMax == null || z > o.zMax) o.zMax = z;
   }
   function ensureItem(lineNo) { if (!cur) startItem('-', '(Item başlığı yok)', lineNo); }
   function rpmAt(D) {
@@ -170,21 +182,53 @@ function parseProgram(text, opts) {
     const dr = (nx - st.X) / 2, dz = nz - st.Z;   // X = diameter
     const chord = Math.sqrt(dr * dr + dz * dz);
     let len = chord;
-    if ((st.mode === 'G02' || st.mode === 'G03') && 'R' in words) {
+    let arc = null;   // {cz, cr, R, a0, sweep} in (Z, radius) plane: Z right, X up, G02 = CW
+    const isArc = st.mode === 'G02' || st.mode === 'G03', cw = st.mode === 'G02';
+    const r0 = st.X / 2, r1 = nx / 2;
+    if (isArc && 'R' in words) {
       const R = parseFloat(words.R), aR = Math.abs(R);
       if (aR > 0) {
         let ang = 2 * Math.asin(Math.min(1, chord / (2 * aR)));
         if (R < 0) ang = 2 * Math.PI - ang;
         len = aR * ang;
+        if (chord > 1e-9) {
+          const h = Math.sqrt(Math.max(0, aR * aR - chord * chord / 4));
+          // unit normal to the right of travel direction (dz, dr)
+          const nz_ = dr / chord, nr_ = -dz / chord;
+          const sgn = (cw ? 1 : -1) * (R < 0 ? -1 : 1);
+          arc = { cz: (st.Z + nz) / 2 + sgn * h * nz_, cr: (r0 + r1) / 2 + sgn * h * nr_, R: aR, sweep: ang };
+        }
+      }
+    } else if (isArc && ('I' in words || 'K' in words)) {
+      const cz = st.Z + parseFloat(words.K || 0), cr = r0 + parseFloat(words.I || 0);
+      const aR = Math.hypot(st.Z - cz, r0 - cr);
+      if (aR > 0) {
+        const a0 = Math.atan2(r0 - cr, st.Z - cz), a1 = Math.atan2(r1 - cr, nz - cz);
+        let sw = cw ? a0 - a1 : a1 - a0;
+        while (sw <= 1e-9) sw += 2 * Math.PI;
+        len = aR * sw;
+        arc = { cz: cz, cr: cr, R: aR, sweep: sw };
       }
     }
+    if (arc) arc.a0 = Math.atan2(r0 - arc.cr, st.Z - arc.cz);
     if (len > 0 && st.mode !== 'G00') {
       ensureItem(lineNo);
       const Davg = (nx + st.X) / 2;
       let tmin = 0;
       if (st.feedMode === 'G95') { const r = rpmAt(Davg); tmin = (r > 0 && st.F > 0) ? len / (st.F * r) : 0; }
       else tmin = st.F > 0 ? len / st.F : 0;
-      if (st.feedMode === 'G95' && st.spindle) { pass.cutLen += len; pass.cutTime += tmin; pass.moves++; }
+      if (st.feedMode === 'G95' && st.spindle) {
+        pass.cutLen += len; pass.cutTime += tmin; pass.moves++;
+        ext(pass, st.X, st.Z); ext(pass, nx, nz);
+        if (arc) {   // arc bulge: quadrant points crossed by the sweep
+          for (let q = 0; q < 4; q++) {
+            const qa = q * Math.PI / 2;
+            let d = cw ? arc.a0 - qa : qa - arc.a0;
+            d = ((d % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+            if (d > 1e-9 && d < arc.sweep - 1e-9) ext(pass, 2 * (arc.cr + arc.R * Math.sin(qa)), arc.cz + arc.R * Math.cos(qa));
+          }
+        }
+      }
       else { pass.posLen += len; pass.posTime += tmin; }
     }
     st.X = nx; st.Z = nz;
@@ -197,6 +241,8 @@ function parseProgram(text, opts) {
     it.cutLen = it.passes.reduce(function (a, p) { return a + p.cutLen; }, 0);
     it.cutTime = it.passes.reduce(function (a, p) { return a + p.cutTime; }, 0);
     it.posTime = it.passes.reduce(function (a, p) { return a + p.posTime; }, 0);
+    it.zMin = it.zMax = it.xMin = it.xMax = null;
+    it.passes.forEach(function (p) { if (p.xMin != null) { ext(it, p.xMin, p.zMin); ext(it, p.xMax, p.zMax); } });
     if (!it.offset && it.offsetMsg) it.offset = it.offsetMsg.padStart(2, '0');
   });
   const real = items.filter(function (it) { return it.tool || it.cutLen > 0; });
@@ -243,14 +289,16 @@ function zip(files){ // files: [{name, data:Uint8Array}] stored, no compression
 }
 function xesc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function colName(i){ let s=''; i++; while(i>0){ const m=(i-1)%26; s=String.fromCharCode(65+m)+s; i=Math.floor((i-1)/26); } return s; }
-function sheetXml(rows, widths){
+function sheetXml(rows, widths, colors){
+  colors = colors || {};
   let x='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>';
   widths.forEach((w,i)=>{ x+=`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`; });
   x+='</cols><sheetData>';
   rows.forEach((r,ri)=>{
     x+=`<row r="${ri+1}">`;
     r.forEach((v,ci)=>{
-      const ref=colName(ci)+(ri+1), s = ri===0 ? ' s="1"' : '';
+      const ref=colName(ci)+(ri+1), k=colors[ci];
+      const s = ' s="' + (k==='z' ? (ri===0?2:4) : k==='x' ? (ri===0?3:5) : (ri===0?1:0)) + '"';
       if (v===null || v===undefined || v==='') return;
       if (typeof v==='number' && isFinite(v)) x+=`<c r="${ref}"${s}><v>${v}</v></c>`;
       else x+=`<c r="${ref}" t="inlineStr"${s}><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
@@ -271,8 +319,8 @@ function buildXlsx(sheets){
   f.push({name:'xl/_rels/workbook.xml.rels', data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
     + sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')
     + `<Relationship Id="rId${sheets.length+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`)});
-  f.push({name:'xl/styles.xml', data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F5FBF"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')});
-  sheets.forEach((s,i)=>f.push({name:`xl/worksheets/sheet${i+1}.xml`, data:enc.encode(sheetXml(s.rows, s.widths))}));
+  f.push({name:'xl/styles.xml', data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0000"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><sz val="11"/><color rgb="FF1B5E20"/><name val="Calibri"/></font><font><sz val="11"/><color rgb="FFB71C1C"/><name val="Calibri"/></font></fonts><fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F5FBF"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF2E7D32"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFC62828"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8F5E9"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFDECEA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="1" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="2" fillId="5" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="3" fillId="6" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')});
+  sheets.forEach((s,i)=>f.push({name:`xl/worksheets/sheet${i+1}.xml`, data:enc.encode(sheetXml(s.rows, s.widths, s.colors))}));
   return zip(f);
 }
 
@@ -291,6 +339,11 @@ function addProgram(name, text){
 function allItems(){
   const out=[]; programs.forEach(p=>p.res.items.forEach(it=>out.push({p, it}))); return out;
 }
+function mm(o,k,v,f){ o[k] = o[k]==null ? v : f(o[k],v); }
+const f4 = v => v==null ? '' : (Math.round(v*10000)/10000).toFixed(4);
+const n4 = v => v==null ? null : Math.round(v*10000)/10000;
+function zxTh(u){ return `<th class="n z">Z min (${u})</th><th class="n z">Z max (${u})</th><th class="n x">X Ø min (${u})</th><th class="n x">X Ø max (${u})</th>`; }
+function zxTd(o){ return `<td class="n z">${f4(o.zMin)}</td><td class="n z">${f4(o.zMax)}</td><td class="n x">${f4(o.xMin)}</td><td class="n x">${f4(o.xMax)}</td>`; }
 function toolSummary(){
   const T={};
   allItems().forEach(({p,it})=>{
@@ -301,6 +354,7 @@ function toolSummary(){
     if(it.offset && !t.offsets.includes(it.offset)) t.offsets.push(it.offset);
     t.items.push(it.item); if(!t.progs.includes(p.prog)) t.progs.push(p.prog);
     t.ci+=it.checkInsert; t.passes+=it.cutPasses; t.len+=it.cutLen; t.time+=it.cutTime; t.pos+=it.posTime;
+    if(it.xMin!=null){ mm(t,'xMin',it.xMin,Math.min); mm(t,'xMax',it.xMax,Math.max); mm(t,'zMin',it.zMin,Math.min); mm(t,'zMax',it.zMax,Math.max); }
   });
   return Object.values(T).sort((a,b)=>a.tool.localeCompare(b.tool));
 }
@@ -310,22 +364,23 @@ function render(){
   $('st').innerHTML = programs.length ? `${programs.length} program yüklendi: ` + programs.map(p=>`<span class="file">${xesc(p.prog)}</span>`).join(', ') : '';
   if(!programs.length){ $('tTools').innerHTML='<span class="empty">Henüz program yüklenmedi.</span>'; $('tItems').innerHTML='<span class="empty">—</span>'; return; }
   const ts=toolSummary();
-  let h=`<table><tr><th>Takım</th><th>Radyus(lar)</th><th>Malzeme</th><th>Offset(ler)</th><th class="n">Item sayısı</th><th>Itemler</th><th class="n">CHECK INSERT</th><th class="n">Kesme geçişi</th><th class="n">Kesme yolu (${u})</th><th class="n">Kesme süresi (dk)</th><th class="n">Yaklaşma G94 (dk)</th></tr>`;
-  ts.forEach(t=>{ h+=`<tr><td><b>T${xesc(t.tool)}</b></td><td>${t.radii.map(r=>'R'+r).join(', ')||'<span class="warn">yok</span>'}</td><td>${xesc(t.mats.join(', '))}</td><td>${t.offsets.join(', ')}</td><td class="n">${t.items.length}</td><td>${xesc(t.items.join(', '))}</td><td class="n">${t.ci}</td><td class="n">${t.passes}</td><td class="n">${r3(t.len)}</td><td class="n">${r2(t.time)}</td><td class="n">${r2(t.pos)}</td></tr>`; });
+  let h=`<table><tr><th>Takım</th><th>Radyus(lar)</th><th>Malzeme</th><th>Offset(ler)</th><th class="n">Item sayısı</th><th>Itemler</th><th class="n">CHECK INSERT</th><th class="n">Kesme geçişi</th><th class="n">Kesme yolu (${u})</th><th class="n">Kesme süresi (dk)</th><th class="n">Yaklaşma G94 (dk)</th>${zxTh(u)}</tr>`;
+  ts.forEach(t=>{ h+=`<tr><td><b>T${xesc(t.tool)}</b></td><td>${t.radii.map(r=>'R'+r).join(', ')||'<span class="warn">yok</span>'}</td><td>${xesc(t.mats.join(', '))}</td><td>${t.offsets.join(', ')}</td><td class="n">${t.items.length}</td><td>${xesc(t.items.join(', '))}</td><td class="n">${t.ci}</td><td class="n">${t.passes}</td><td class="n">${r3(t.len)}</td><td class="n">${r2(t.time)}</td><td class="n">${r2(t.pos)}</td>${zxTd(t)}</tr>`; });
+  const totZX={}; ts.forEach(t=>{ if(t.xMin!=null){ mm(totZX,'xMin',t.xMin,Math.min); mm(totZX,'xMax',t.xMax,Math.max); mm(totZX,'zMin',t.zMin,Math.min); mm(totZX,'zMax',t.zMax,Math.max); } });
   const tot=ts.reduce((a,t)=>({ci:a.ci+t.ci,p:a.p+t.passes,l:a.l+t.len,tm:a.tm+t.time,ps:a.ps+t.pos}),{ci:0,p:0,l:0,tm:0,ps:0});
-  h+=`<tr style="font-weight:600;background:#f7f9fc"><td>TOPLAM</td><td></td><td></td><td></td><td class="n">${allItems().length}</td><td></td><td class="n">${tot.ci}</td><td class="n">${tot.p}</td><td class="n">${r3(tot.l)}</td><td class="n">${r2(tot.tm)}</td><td class="n">${r2(tot.ps)}</td></tr></table>`;
+  h+=`<tr style="font-weight:600;background:#f7f9fc"><td>TOPLAM</td><td></td><td></td><td></td><td class="n">${allItems().length}</td><td></td><td class="n">${tot.ci}</td><td class="n">${tot.p}</td><td class="n">${r3(tot.l)}</td><td class="n">${r2(tot.tm)}</td><td class="n">${r2(tot.ps)}</td>${zxTd(totZX)}</tr></table>`;
   $('tTools').innerHTML=h;
-  let g=`<table><tr><th>Program</th><th>Item</th><th>Açıklama</th><th>Takım</th><th>Offset</th><th class="n">Radyus</th><th>Malzeme</th><th class="n">CHECK INSERT</th><th class="n">Kesme geçişi</th><th>Geçiş başına yol (${u})</th><th class="n">Kesme yolu (${u})</th><th class="n">Kesme süresi (dk)</th><th class="n">Satır</th></tr>`;
-  allItems().forEach(({p,it})=>{ g+=`<tr><td>${xesc(p.prog)}</td><td>${xesc(it.item)}</td><td>${xesc(it.desc)}</td><td>T${xesc(it.tool||'?')}</td><td>${it.offset||''}</td><td class="n">${it.radius!=null?it.radius:'<span class="warn">yok</span>'}</td><td>${xesc(it.material)}</td><td class="n">${it.checkInsert}</td><td class="n">${it.cutPasses}</td><td>${it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / ')}</td><td class="n">${r3(it.cutLen)}</td><td class="n">${r2(it.cutTime)}</td><td class="n">${it.startLine}</td></tr>`; });
+  let g=`<table><tr><th>Program</th><th>Item</th><th>Açıklama</th><th>Takım</th><th>Offset</th><th class="n">Radyus</th><th>Malzeme</th><th class="n">CHECK INSERT</th><th class="n">Kesme geçişi</th><th>Geçiş başına yol (${u})</th><th class="n">Kesme yolu (${u})</th><th class="n">Kesme süresi (dk)</th>${zxTh(u)}<th class="n">Satır</th></tr>`;
+  allItems().forEach(({p,it})=>{ g+=`<tr><td>${xesc(p.prog)}</td><td>${xesc(it.item)}</td><td>${xesc(it.desc)}</td><td>T${xesc(it.tool||'?')}</td><td>${it.offset||''}</td><td class="n">${it.radius!=null?it.radius:'<span class="warn">yok</span>'}</td><td>${xesc(it.material)}</td><td class="n">${it.checkInsert}</td><td class="n">${it.cutPasses}</td><td>${it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / ')}</td><td class="n">${r3(it.cutLen)}</td><td class="n">${r2(it.cutTime)}</td>${zxTd(it)}<td class="n">${it.startLine}</td></tr>`; });
   $('tItems').innerHTML=g+'</table>';
 }
 function exportXlsx(){
   const u=unit(), ts=toolSummary();
-  const s1=[['Takım','Radyus(lar)','Malzeme','Offset(ler)','Item sayısı','Itemler','Programlar','CHECK INSERT','Kesme geçişi',`Kesme yolu (${u})`,'Kesme süresi (dk)','Yaklaşma G94 (dk)']];
-  ts.forEach(t=>s1.push(['T'+t.tool, t.radii.join(', '), t.mats.join(', '), t.offsets.join(', '), t.items.length, t.items.join(', '), t.progs.join(', '), t.ci, t.passes, r3(t.len), r2(t.time), r2(t.pos)]));
-  const s2=[['Program','Dosya','Item','Açıklama','Takım','Offset','Radyus','Malzeme','CHECK INSERT','Kesme geçişi','Geçiş başına yol',`Kesme yolu (${u})`,'Kesme süresi (dk)','Yaklaşma G94 (dk)','Başlangıç satırı']];
-  allItems().forEach(({p,it})=>s2.push([p.prog,p.file,it.item,it.desc,'T'+(it.tool||'?'),it.offset||'',it.radius,it.material,it.checkInsert,it.cutPasses,it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / '),r3(it.cutLen),r2(it.cutTime),r2(it.posTime),it.startLine]));
-  const blob=buildXlsx([{name:'Takım Özeti',rows:s1,widths:[9,14,12,12,11,22,24,13,13,15,16,17]},{name:'Item Detayı',rows:s2,widths:[24,22,8,22,8,8,9,11,13,13,24,15,16,17,14]}]);
+  const s1=[['Takım','Radyus(lar)','Malzeme','Offset(ler)','Item sayısı','Itemler','Programlar','CHECK INSERT','Kesme geçişi',`Kesme yolu (${u})`,'Kesme süresi (dk)','Yaklaşma G94 (dk)',`Z min (${u})`,`Z max (${u})`,`X Ø min (${u})`,`X Ø max (${u})`]];
+  ts.forEach(t=>s1.push(['T'+t.tool, t.radii.join(', '), t.mats.join(', '), t.offsets.join(', '), t.items.length, t.items.join(', '), t.progs.join(', '), t.ci, t.passes, r3(t.len), r2(t.time), r2(t.pos), n4(t.zMin), n4(t.zMax), n4(t.xMin), n4(t.xMax)]));
+  const s2=[['Program','Dosya','Item','Açıklama','Takım','Offset','Radyus','Malzeme','CHECK INSERT','Kesme geçişi','Geçiş başına yol',`Kesme yolu (${u})`,'Kesme süresi (dk)','Yaklaşma G94 (dk)',`Z min (${u})`,`Z max (${u})`,`X Ø min (${u})`,`X Ø max (${u})`,'Başlangıç satırı']];
+  allItems().forEach(({p,it})=>s2.push([p.prog,p.file,it.item,it.desc,'T'+(it.tool||'?'),it.offset||'',it.radius,it.material,it.checkInsert,it.cutPasses,it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / '),r3(it.cutLen),r2(it.cutTime),r2(it.posTime),n4(it.zMin),n4(it.zMax),n4(it.xMin),n4(it.xMax),it.startLine]));
+  const blob=buildXlsx([{name:'Takım Özeti',rows:s1,widths:[9,14,12,12,11,22,24,13,13,15,16,17,12,12,13,13],colors:{12:'z',13:'z',14:'x',15:'x'}},{name:'Item Detayı',rows:s2,widths:[24,22,8,22,8,8,9,11,13,13,24,15,16,17,12,12,13,13,14],colors:{14:'z',15:'z',16:'x',17:'x'}}]);
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download = (programs.length===1 ? programs[0].prog.replace(/[^\w.-]+/g,'_') : 'CNC_Takim_Analizi') + '_takim_analizi.xlsx';
   document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},500);
