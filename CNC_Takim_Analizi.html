@@ -34,6 +34,19 @@
   .warn { color:#a35a00; }
   th.z { background:#2e7d32; color:#fff; } td.z { background:#e8f5e9; color:#1b5e20; }
   th.x { background:#c62828; color:#fff; } td.x { background:#fdecea; color:#b71c1c; }
+  h3 { font-size:13px; margin:4px 0 8px; color:var(--mute); text-transform:uppercase; letter-spacing:.04em; }
+  .grid2 { display:grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.2fr); gap:20px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns:1fr; } }
+  .form { display:grid; grid-template-columns: max-content 1fr; gap:7px 12px; align-items:center; }
+  .form label { color:var(--mute); }
+  .form input, .form select, select.role, .row select { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  .form input { width:110px; }
+  #cv { width:100%; height:620px; background:#fbfcfd; border:1px solid var(--line); border-radius:8px; cursor:grab; display:block; margin-top:10px; }
+  #cv:active { cursor:grabbing; }
+  #coord { font:12px Consolas, monospace; min-height:18px; margin-top:4px; }
+  .legend span { display:inline-block; margin-right:14px; font-size:12px; color:var(--mute); }
+  .legend i { display:inline-block; width:22px; height:0; border-top:2px solid; vertical-align:middle; margin-right:5px; }
+  tr.selrow td { outline:2px solid #1f5fbf; outline-offset:-2px; }
 </style>
 </head>
 <body>
@@ -43,7 +56,7 @@
 </header>
 <main>
   <div class="card">
-    <div id="drop"><b>CNC programlarını buraya sürükle</b> ya da tıklayıp seç (.nc, .txt, .mpf, uzantısız… birden çok dosya olur)</div>
+    <div id="drop"><b>CNC programlarını ve parça çizimini (.dxf) buraya sürükle</b> ya da tıklayıp seç (.nc, .txt, .mpf, uzantısız, .dxf… birden çok dosya olur)</div>
     <input type="file" id="fi" multiple style="display:none">
     <textarea id="ta" placeholder="…veya program metnini buraya yapıştır"></textarea>
     <div class="row">
@@ -71,6 +84,51 @@
       <span style="color:#c62828;font-weight:600">X</span> çaptır (Ø), merkez = tezgah ve parça ekseni (X0).
     </div>
   </div>
+  <div class="card">
+    <h2>Çizim (DXF) ve çarpma kontrolü</h2>
+    <div id="dxfInfo" class="note" style="margin:0 0 12px"></div>
+    <div id="colBody">
+      <div class="grid2">
+        <div>
+          <h3>Katmanlar — her birine rol ver</h3>
+          <div class="scroll" id="layTbl" style="max-height:260px"></div>
+          <div class="note">Aynı katmanda farklı renkte çizilmiş çizgiler ayrı satırda gösterilir (ör. “0 ● kırmızı”). Kırmızı ve adı FIKSTUR/AYNA/PABUC olanlar varsayılan olarak fikstür sayılır.</div>
+        </div>
+        <div>
+          <h3>Yerleşim ve ayarlar</h3>
+          <div class="form">
+            <label>Program sıfırı DXF'te (Z0 / X0)</label><span>x <input id="c_ox" type="number" step="any"> &nbsp; y <input id="c_oy" type="number" step="any"></span>
+            <label><span style="color:#2e7d32;font-weight:600">Z+</span> yönü çizimde</label><select id="c_zDir"><option value="R">sağa →</option><option value="L">sola ←</option><option value="U">yukarı ↑</option><option value="D">aşağı ↓</option></select>
+            <label><span style="color:#c62828;font-weight:600">X+</span> (çap büyür) yönü</label><select id="c_xDir"><option value="R">sağa →</option><option value="L">sola ←</option><option value="U">yukarı ↑</option><option value="D">aşağı ↓</option></select>
+            <label>DXF birimi</label><select id="c_unit"><option value="auto">Otomatik (DXF'ten)</option><option value="same">Programla aynı</option><option value="inch">inch</option><option value="mm">mm</option></select>
+            <label>Programdaki nokta</label><select id="c_mode"><option value="tip">Profil üzerinde (G41/G42 ya da teorik uç)</option><option value="center">Uç radyüs merkezi (RAD hesaba katılır)</option></select>
+            <label>Fazla kesme toleransı</label><span><input id="c_tol" type="number" step="any" min="0"> <span class="note" id="tolHint"></span></span>
+            <label>Fikstür emniyet mesafesi</label><input id="c_clear" type="number" step="any" min="0">
+            <label>G00 – parça emniyet mesafesi</label><input id="c_rclear" type="number" step="any" min="0">
+          </div>
+          <div class="note">Program sıfırının çizimdeki yerini AutoCAD'de <code>ID</code> komutuyla noktayı tıklayarak okuyabilirsin. Çizim gerçek ölçekte olmalı: X ekseni yönünde <b>yarıçap</b> çizilir, program X'i (çap) otomatik ikiye bölünür.</div>
+        </div>
+      </div>
+      <div class="row">
+        <select id="fProg"></select> <select id="fTool"></select>
+        <label><input type="checkbox" id="fG0" checked> G00 göster</label>
+        <button id="bFit" class="ghost">Sığdır</button>
+        <button id="bDxfOut" class="ghost">Takım yolunu DXF indir (AutoCAD)</button>
+        <button id="bDxfClr" class="ghost">Çizimi kaldır</button>
+      </div>
+      <svg id="cv" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div id="coord"></div>
+      <div class="legend"><span><i style="border-color:#1c2430"></i>Parça</span><span><i style="border-color:#d32f2f"></i>Fikstür</span><span><i style="border-color:#8d6e63;border-top-style:dashed"></i>Ham</span><span><i style="border-color:#1f5fbf"></i>Kesme (G95)</span><span><i style="border-color:#8e24aa"></i>G94 ilerleme</span><span><i style="border-color:#f39c12;border-top-style:dashed"></i>G00</span><span><i style="border-color:#2e7d32;border-width:3px"></i>Z+ / <i style="border-color:#c62828;border-width:3px;width:12px"></i>X+ (program sıfırı)</span><span>Fare tekeri: yakınlaştır · sürükle: kaydır</span></div>
+      <h3 style="margin-top:16px">Bulunan sorunlar</h3>
+      <div class="scroll" id="tCol"></div>
+      <div class="note">
+        <b>Ne kontrol edilir:</b> <b style="color:#d32f2f">ÇARPMA</b>: G00 parçaya ya da fikstüre değiyor / içinden geçiyor; herhangi bir hareket fikstüre giriyor; G94 hareketi parçaya giriyor.
+        <b style="color:#f57c00">UYARI</b>: kesme bitmiş profilin içine toleranstan fazla giriyor (fazla kesme); G00 ham malzemeden geçiyor.
+        <b>Giriş miktarı</b> = takımın şeklin içine ne kadar girdiği. Kontrol 2 boyutlu kesit üzerinde yapılır; takım tutucu gövdesi ve tezgah offsetleri hesaba girmez.
+        Bir hareket, bir önceki hareketin bittiği noktada parçaya değerek başlıyorsa (ör. yüzeyden geri çekilme) bu temas sayılmaz.
+      </div>
+    </div>
+  </div>
 </main>
 <script>
 // ---- CNC program parser: tool / item / CHECK INSERT summary ----
@@ -83,6 +141,7 @@ function parseProgram(text, opts) {
   let pass = null;         // current pass within item
   const st = { mode: 'G00', feedMode: 'G94', F: 0, S: 0, css: false, maxS: 0, spindle: false, X: null, Z: null, tool: null, offset: null };
   const header = [];
+  const moves = [];        // every XZ move, for drawing / collision check
   let pendingRad = null, pendingMat = null;
 
   function newPass() {
@@ -210,7 +269,12 @@ function parseProgram(text, opts) {
         arc = { cz: cz, cr: cr, R: aR, sweep: sw };
       }
     }
-    if (arc) arc.a0 = Math.atan2(r0 - arc.cr, st.Z - arc.cz);
+    if (arc) { arc.a0 = Math.atan2(r0 - arc.cr, st.Z - arc.cz); arc.cw = cw; }
+    if (chord > 1e-12) moves.push({
+      line: lineNo, item: cur, tool: st.tool,
+      type: st.mode === 'G00' ? 'rapid' : (st.feedMode === 'G95' && st.spindle ? 'cut' : 'feed'),
+      z0: st.Z, x0: st.X, z1: nz, x1: nx, arc: arc
+    });
     if (len > 0 && st.mode !== 'G00') {
       ensureItem(lineNo);
       const Davg = (nx + st.X) / 2;
@@ -258,9 +322,398 @@ function parseProgram(text, opts) {
     t.checkInsert += it.checkInsert; t.cutPasses += it.cutPasses; t.cutLen += it.cutLen; t.cutTime += it.cutTime; t.posTime += it.posTime;
   });
   const toolList = Object.keys(tools).sort().map(function (k) { return tools[k]; });
-  return { items: real, tools: toolList, metric: metric, header: header };
+  return { items: real, tools: toolList, metric: metric, header: header, moves: moves };
 }
 if (typeof module !== 'undefined') module.exports = { parseProgram: parseProgram };
+
+
+// ================= DXF reader + collision check (pure functions, no DOM) =================
+// Program space: (z, r)  z = program Z, r = program X / 2 (radius).  DXF space: drawing x, y.
+
+function parseDxf(text) {
+  const L = text.split(/\r\n|\r|\n/);
+  const P = [];
+  for (let i = 0; i + 1 < L.length; i += 2) {
+    const c = parseInt(L[i].trim(), 10);
+    if (isNaN(c)) { i--; continue; }
+    P.push([c, L[i + 1].trim()]);
+  }
+  let insunits = 0, section = null, k = 0;
+  const blocks = {}, ents = [];
+  let curBlock = null;
+  // read header + split entity records
+  while (k < P.length) {
+    const [c, v] = P[k];
+    if (c === 0 && v === 'SECTION') { section = (P[k + 1] || [])[1]; k += 2; continue; }
+    if (c === 0 && v === 'ENDSEC') { section = null; k++; continue; }
+    if (section === 'HEADER') {
+      if (c === 9 && v === '$INSUNITS') { const n = P[k + 1]; if (n && n[0] === 70) insunits = parseInt(n[1], 10); }
+      k++; continue;
+    }
+    if ((section === 'ENTITIES' || section === 'BLOCKS') && c === 0) {
+      const rec = { type: v, g: [] };
+      k++;
+      while (k < P.length && P[k][0] !== 0) { rec.g.push(P[k]); k++; }
+      if (section === 'BLOCKS') {
+        if (v === 'BLOCK') { curBlock = { name: val(rec, 2), bx: num(rec, 10), by: num(rec, 20), ents: [] }; blocks[curBlock.name] = curBlock; }
+        else if (v === 'ENDBLK') curBlock = null;
+        else if (curBlock) curBlock.ents.push(rec);
+      } else ents.push(rec);
+      continue;
+    }
+    k++;
+  }
+  // attach VERTEX records to POLYLINE
+  function group(list) {
+    const out = [];
+    let pl = null;
+    list.forEach(function (r) {
+      if (r.type === 'POLYLINE') { pl = r; r.verts = []; out.push(r); }
+      else if (r.type === 'VERTEX') { if (pl) pl.verts.push(r); }
+      else if (r.type === 'SEQEND') pl = null;
+      else out.push(r);
+    });
+    return out;
+  }
+  Object.keys(blocks).forEach(function (n) { blocks[n].ents = group(blocks[n].ents); });
+  const top = group(ents);
+
+  const paths = [];   // {layer, pts:[[x,y]...], closed, type}
+  const tol = insunits === 4 ? 0.001 : insunits === 1 ? 0.00004 : 0.0001;
+  let curColor = 256;
+  function emit(layer, pts, closed, type, M) {
+    if (pts.length < 2) return;
+    const key = (curColor === 256 || curColor <= 0) ? layer : layer + '|' + curColor;
+    paths.push({ layer: layer, color: curColor, key: key, closed: closed, type: type, pts: pts.map(function (p) { return M(p[0], p[1]); }) });
+  }
+  function walk(list, M, inheritLayer, depth, inheritColor) {
+    list.forEach(function (r) {
+      let layer = val(r, 8) || '0';
+      if (layer === '0' && inheritLayer) layer = inheritLayer;
+      let col = Math.round(num(r, 62, 256));
+      if (col === 0) col = inheritColor != null ? inheritColor : 256;
+      curColor = col;
+      const ocs = num(r, 230, 1) < 0 ? function (x, y) { return M(-x, y); } : M;
+      const t = r.type;
+      if (t === 'LINE') emit(layer, [[num(r, 10), num(r, 20)], [num(r, 11), num(r, 21)]], false, t, M);
+      else if (t === 'ARC' || t === 'CIRCLE') {
+        const cx = num(r, 10), cy = num(r, 20), R = num(r, 40);
+        let a0 = 0, a1 = 360;
+        if (t === 'ARC') { a0 = num(r, 50); a1 = num(r, 51); while (a1 <= a0) a1 += 360; }
+        emit(layer, arcPts(cx, cy, R, a0 * Math.PI / 180, (a1 - a0) * Math.PI / 180, tol), t === 'CIRCLE', t, ocs);
+      } else if (t === 'LWPOLYLINE') {
+        const v = []; let last = null;
+        r.g.forEach(function (g) {
+          if (g[0] === 10) { last = { x: +g[1], y: 0, b: 0 }; v.push(last); }
+          else if (g[0] === 20 && last) last.y = +g[1];
+          else if (g[0] === 42 && last) last.b = +g[1];
+        });
+        const closed = (num(r, 70) & 1) === 1;
+        emit(layer, bulgePts(v, closed, tol), closed, t, ocs);
+      } else if (t === 'POLYLINE') {
+        const fl = num(r, 70);
+        if (fl & (16 | 64)) return;   // 3D mesh / polyface
+        const v = r.verts.filter(function (q) { return !(num(q, 70) & 16); })
+          .map(function (q) { return { x: num(q, 10), y: num(q, 20), b: num(q, 42) }; });
+        emit(layer, bulgePts(v, (fl & 1) === 1, tol), (fl & 1) === 1, t, ocs);
+      } else if (t === 'ELLIPSE') {
+        const cx = num(r, 10), cy = num(r, 20), mx = num(r, 11), my = num(r, 21), ratio = num(r, 40, 1);
+        let p0 = num(r, 41, 0), p1 = num(r, 42, 2 * Math.PI); while (p1 <= p0) p1 += 2 * Math.PI;
+        const a = Math.hypot(mx, my), rot = Math.atan2(my, mx), n = Math.min(2000, Math.max(16, Math.ceil((p1 - p0) / (2 * Math.acos(Math.max(-1, 1 - tol / Math.max(a, 1e-9)))))));
+        const pts = [];
+        for (let i = 0; i <= n; i++) {
+          const q = p0 + (p1 - p0) * i / n, ex = a * Math.cos(q), ey = a * ratio * Math.sin(q);
+          pts.push([cx + ex * Math.cos(rot) - ey * Math.sin(rot), cy + ex * Math.sin(rot) + ey * Math.cos(rot)]);
+        }
+        emit(layer, pts, Math.abs(p1 - p0 - 2 * Math.PI) < 1e-6, t, M);
+      } else if (t === 'SPLINE') {
+        const fit = [], ctl = []; let lf = null, lc = null;
+        r.g.forEach(function (g) {
+          if (g[0] === 11) { lf = [+g[1], 0]; fit.push(lf); } else if (g[0] === 21 && lf) lf[1] = +g[1];
+          if (g[0] === 10) { lc = [+g[1], 0]; ctl.push(lc); } else if (g[0] === 20 && lc) lc[1] = +g[1];
+        });
+        const deg = num(r, 71, 3), knots = r.g.filter(function (g) { return g[0] === 40; }).map(function (g) { return +g[1]; });
+        let pts = fit.length >= 2 ? fit : ctl;
+        if (ctl.length > deg && knots.length === ctl.length + deg + 1) pts = bspline(ctl, deg, knots, Math.max(50, ctl.length * 20));
+        emit(layer, pts, (num(r, 70) & 1) === 1, t, M);
+      } else if (t === 'INSERT' && depth < 8) {
+        const b = blocks[val(r, 2)];
+        if (!b) return;
+        const ix = num(r, 10), iy = num(r, 20), sx = num(r, 41, 1), sy = num(r, 42, 1), rot = num(r, 50) * Math.PI / 180;
+        const cs = Math.cos(rot), sn = Math.sin(rot);
+        const ocsI = num(r, 230, 1) < 0;
+        const MI = function (x, y) {
+          const lx = (x - b.bx) * sx, ly = (y - b.by) * sy;
+          let wx = ix + lx * cs - ly * sn; const wy = iy + lx * sn + ly * cs;
+          if (ocsI) wx = -wx;
+          return M(wx, wy);
+        };
+        walk(b.ents, MI, layer, depth + 1, col);
+      }
+    });
+  }
+  walk(top, function (x, y) { return [x, y]; }, null, 0, null);
+  const layers = {};
+  paths.forEach(function (p) { layers[p.key] = (layers[p.key] || 0) + 1; });
+  return { paths: paths, layers: layers, insunits: insunits };
+
+  function val(r, c) { for (let i = 0; i < r.g.length; i++) if (r.g[i][0] === c) return r.g[i][1]; return null; }
+  function num(r, c, d) { const v = val(r, c); return v == null ? (d || 0) : parseFloat(v); }
+}
+
+function arcPts(cx, cy, R, a0, sweep, tol) {
+  const n = Math.min(2000, Math.max(2, Math.ceil(Math.abs(sweep) / (2 * Math.acos(Math.max(-1, 1 - tol / Math.max(R, 1e-9)))))));
+  const out = [];
+  for (let i = 0; i <= n; i++) { const a = a0 + sweep * i / n; out.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]); }
+  return out;
+}
+function bulgePts(v, closed, tol) {
+  const out = [];
+  const n = v.length;
+  for (let i = 0; i < n; i++) {
+    const p = v[i], q = v[(i + 1) % n];
+    out.push([p.x, p.y]);
+    if (i === n - 1 && !closed) break;
+    if (Math.abs(p.b) > 1e-9) {
+      const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy);
+      if (d < 1e-12) continue;
+      const th = 4 * Math.atan(p.b), R = d * (1 + p.b * p.b) / (4 * Math.abs(p.b));
+      const h = (d / 2) * (1 - p.b * p.b) / (2 * p.b);
+      const cx = (p.x + q.x) / 2 - dy / d * h, cy = (p.y + q.y) / 2 + dx / d * h;
+      const a = arcPts(cx, cy, R, Math.atan2(p.y - cy, p.x - cx), th, tol);
+      for (let j = 1; j < a.length - 1; j++) out.push(a[j]);
+    }
+  }
+  if (closed && out.length > 2) out.push(out[0].slice());
+  return out;
+}
+function bspline(ctl, deg, U, n) {
+  const out = [], u0 = U[deg], u1 = U[U.length - deg - 1];
+  for (let s = 0; s <= n; s++) {
+    const u = Math.min(u0 + (u1 - u0) * s / n, u1 - 1e-12);
+    let k = deg; while (k < U.length - deg - 2 && u >= U[k + 1]) k++;
+    const d = []; for (let j = 0; j <= deg; j++) d.push(ctl[k - deg + j].slice());
+    for (let r = 1; r <= deg; r++) for (let j = deg; j >= r; j--) {
+      const i = k - deg + j, den = U[i + deg - r + 1] - U[i], a = den === 0 ? 0 : (u - U[i]) / den;
+      d[j] = [(1 - a) * d[j - 1][0] + a * d[j][0], (1 - a) * d[j - 1][1] + a * d[j][1]];
+    }
+    out.push(d[deg]);
+  }
+  return out;
+}
+
+// ---- placement: program (z, r) <-> DXF (x, y) ----
+// cfg: {ox, oy, zDir:'R'|'L'|'U'|'D', xDir:'R'|'L'|'U'|'D', scale}  scale = DXF units per program unit
+const DIRV = { R: [1, 0], L: [-1, 0], U: [0, 1], D: [0, -1] };
+function makeXf(cfg) {
+  const zd = DIRV[cfg.zDir] || DIRV.R, xd = DIRV[cfg.xDir] || DIRV.U, s = cfg.scale || 1;
+  const det = zd[0] * xd[1] - zd[1] * xd[0];
+  return {
+    ok: det !== 0,
+    flip: det < 0,
+    toD: function (z, r) { return [cfg.ox + s * (z * zd[0] + r * xd[0]), cfg.oy + s * (z * zd[1] + r * xd[1])]; },
+    toP: function (x, y) { const u = (x - cfg.ox) / s, v = (y - cfg.oy) / s; return [u * zd[0] + v * zd[1], u * xd[0] + v * xd[1]]; }
+  };
+}
+
+// ---- geometry helpers (program space) ----
+function segPtDist(ax, ay, bx, by, px, py) {
+  const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+  let t = L2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / L2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const qx = ax + t * dx, qy = ay + t * dy;
+  return [Math.hypot(px - qx, py - qy), qx, qy];
+}
+// min distance between segment a(p1,p2) and b(q1,q2); returns [d, x, y] (x,y = point on a)
+function segSegDist(p1x, p1y, p2x, p2y, q1x, q1y, q2x, q2y) {
+  const rx = p2x - p1x, ry = p2y - p1y, sx = q2x - q1x, sy = q2y - q1y, den = rx * sy - ry * sx;
+  if (Math.abs(den) > 1e-15) {
+    const t = ((q1x - p1x) * sy - (q1y - p1y) * sx) / den, u = ((q1x - p1x) * ry - (q1y - p1y) * rx) / den;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return [0, p1x + t * rx, p1y + t * ry];
+  }
+  let best = segPtDist(q1x, q1y, q2x, q2y, p1x, p1y); best = [best[0], p1x, p1y];
+  let c = segPtDist(q1x, q1y, q2x, q2y, p2x, p2y); if (c[0] < best[0]) best = [c[0], p2x, p2y];
+  c = segPtDist(p1x, p1y, p2x, p2y, q1x, q1y); if (c[0] < best[0]) best = [c[0], c[1], c[2]];
+  c = segPtDist(p1x, p1y, p2x, p2y, q2x, q2y); if (c[0] < best[0]) best = [c[0], c[1], c[2]];
+  return best;
+}
+
+// Region of one role: all segments (for distance) + closed loops (for inside, even-odd)
+function buildRegion(pathsP, snap) {
+  const segs = [], loops = [];
+  const open = [];
+  pathsP.forEach(function (p) {
+    const pts = p.pts;
+    for (let i = 0; i + 1 < pts.length; i++) segs.push([pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]]);
+    const cl = p.closed || Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) <= snap;
+    if (cl) loops.push(pts); else open.push(pts);
+  });
+  // chain open paths end-to-end into closed loops
+  const used = new Array(open.length).fill(false);
+  let unclosed = 0;
+  for (let i = 0; i < open.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    let chain = open[i].slice();
+    let closed = false;
+    for (let guard = 0; guard < open.length; guard++) {
+      const e = chain[chain.length - 1], s0 = chain[0];
+      if (chain.length > 2 && Math.hypot(e[0] - s0[0], e[1] - s0[1]) <= snap) { closed = true; break; }
+      let found = -1, rev = false, bd = snap;
+      for (let j = 0; j < open.length; j++) {
+        if (used[j]) continue;
+        const a = open[j][0], b = open[j][open[j].length - 1];
+        const da = Math.hypot(a[0] - e[0], a[1] - e[1]), db = Math.hypot(b[0] - e[0], b[1] - e[1]);
+        if (da <= bd) { bd = da; found = j; rev = false; }
+        if (db <= bd) { bd = db; found = j; rev = true; }
+      }
+      if (found < 0) break;
+      used[found] = true;
+      const add = rev ? open[found].slice().reverse() : open[found];
+      chain = chain.concat(add.slice(1));
+    }
+    if (closed) loops.push(chain); else unclosed++;
+  }
+  // grid index of all segments
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  segs.forEach(function (s) { x0 = Math.min(x0, s[0], s[2]); x1 = Math.max(x1, s[0], s[2]); y0 = Math.min(y0, s[1], s[3]); y1 = Math.max(y1, s[1], s[3]); });
+  const N = 96, cw = Math.max((x1 - x0) / N, 1e-6), ch = Math.max((y1 - y0) / N, 1e-6);
+  const grid = new Map();
+  segs.forEach(function (s, idx) {
+    const i0 = Math.floor((Math.min(s[0], s[2]) - x0) / cw), i1 = Math.floor((Math.max(s[0], s[2]) - x0) / cw);
+    const j0 = Math.floor((Math.min(s[1], s[3]) - y0) / ch), j1 = Math.floor((Math.max(s[1], s[3]) - y0) / ch);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) { const k = i * 100003 + j; let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(idx); }
+  });
+  // loop segments bucketed in horizontal strips (for ray casting)
+  const lsegs = [];
+  loops.forEach(function (pts) { for (let i = 0; i + 1 < pts.length; i++) lsegs.push([pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]]); const a = pts[pts.length - 1], b = pts[0]; if (a[0] !== b[0] || a[1] !== b[1]) lsegs.push([a[0], a[1], b[0], b[1]]); });
+  const strips = []; for (let j = 0; j < N; j++) strips.push([]);
+  lsegs.forEach(function (s) {
+    const j0 = Math.max(0, Math.floor((Math.min(s[1], s[3]) - y0) / ch)), j1 = Math.min(N - 1, Math.floor((Math.max(s[1], s[3]) - y0) / ch));
+    for (let j = j0; j <= j1; j++) strips[j].push(s);
+  });
+  return {
+    empty: segs.length === 0, segs: segs, loops: loops.length, unclosed: unclosed,
+    bbox: [x0, y0, x1, y1],
+    inside: function (x, y) {
+      if (!loops.length || x < x0 || x > x1 || y < y0 || y > y1) return false;
+      const j = Math.min(N - 1, Math.max(0, Math.floor((y - y0) / ch)));
+      let c = false;
+      const st = strips[j];
+      for (let i = 0; i < st.length; i++) {
+        const s = st[i];
+        if ((s[1] > y) !== (s[3] > y)) { const xi = s[0] + (y - s[1]) * (s[2] - s[0]) / (s[3] - s[1]); if (xi > x) c = !c; }
+      }
+      return c;
+    },
+    // visit segments near the box [ax..bx] x [ay..by]
+    near: function (ax, ay, bx, by, fn) {
+      if (!segs.length) return;
+      const i0 = Math.max(0, Math.floor((ax - x0) / cw)), i1 = Math.min(N, Math.floor((bx - x0) / cw));
+      const j0 = Math.max(0, Math.floor((ay - y0) / ch)), j1 = Math.min(N, Math.floor((by - y0) / ch));
+      if (i0 > i1 || j0 > j1) return;
+      const seen = new Set();
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const a = grid.get(i * 100003 + j); if (!a) continue;
+        for (let q = 0; q < a.length; q++) { if (seen.has(a[q])) continue; seen.add(a[q]); fn(segs[a[q]]); }
+      }
+    },
+    // unsigned distance to nearest segment (search radius grows)
+    dist: function (x, y) {
+      let best = Infinity, r = Math.max(cw, ch);
+      const span = Math.max(x1 - x0, y1 - y0) + Math.abs(x - (x0 + x1) / 2) + Math.abs(y - (y0 + y1) / 2) + r;
+      for (; ; r *= 2) {
+        this.near(x - r, y - r, x + r, y + r, function (s) { const d = segPtDist(s[0], s[1], s[2], s[3], x, y)[0]; if (d < best) best = d; });
+        if (best <= r || r > span) return best;
+      }
+    }
+  };
+}
+
+// discretise a program move into (z, r) points
+function movePts(m, tol) {
+  const r0 = m.x0 / 2, r1 = m.x1 / 2;
+  if (!m.arc) return [[m.z0, r0], [m.z1, r1]];
+  const a = m.arc, sw = a.cw ? -a.sweep : a.sweep;
+  const n = Math.min(720, Math.max(2, Math.ceil(a.sweep / (2 * Math.acos(Math.max(-1, 1 - tol / Math.max(a.R, 1e-9)))))));
+  const out = [[m.z0, r0]];
+  for (let i = 1; i < n; i++) { const t = a.a0 + sw * i / n; out.push([a.cz + a.R * Math.cos(t), a.cr + a.R * Math.sin(t)]); }
+  out.push([m.z1, r1]);
+  return out;
+}
+
+// opts: {metric, tol (overcut tolerance), clear (fixture clearance), rclear (rapid clearance), center (path = nose centre)}
+// regions: {part, fix, stock} built with buildRegion in program space
+function checkMoves(moves, regions, opts) {
+  const out = [];
+  const step = opts.metric ? 0.05 : 0.002;
+  const atol = opts.metric ? 0.0005 : 0.00002;
+  moves.forEach(function (m) {
+    const it = m.item || {};
+    const Rn = opts.center ? (it.radius || 0) : 0;
+    const pts = movePts(m, atol);
+    // hard contact with a region along the polyline: returns worst {pen, z, r} or null
+    // contact right at the move's start point is ignored (it is where the previous move ended, e.g. on the profile)
+    const sx = pts[0][0], sy = pts[0][1], ex0 = 2 * opts.tol;
+    function contact(reg, thr) {
+      if (!reg || reg.empty) return null;
+      let worst = null;
+      const skip = function (z, r) { return Math.hypot(z - sx, r - sy) <= ex0 + thr && reg.dist(sx, sy) <= thr + opts.tol; };
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const e = thr + 1e-9;
+        reg.near(Math.min(a[0], b[0]) - e, Math.min(a[1], b[1]) - e, Math.max(a[0], b[0]) + e, Math.max(a[1], b[1]) + e, function (s) {
+          const d = segSegDist(a[0], a[1], b[0], b[1], s[0], s[1], s[2], s[3]);
+          if (d[0] < e) {
+            let pen = thr - d[0], z = d[1], r = d[2];
+            if (skip(z, r)) {   // re-measure from the far end of this piece instead
+              const q = segPtDist(s[0], s[1], s[2], s[3], b[0], b[1]);
+              if (q[0] >= e || Math.hypot(b[0] - sx, b[1] - sy) <= ex0 + thr) return;
+              pen = thr - q[0]; z = b[0]; r = b[1];
+            }
+            if (!worst || pen > worst.pen) worst = { pen: pen, z: z, r: r };
+          }
+        });
+        [a, b].forEach(function (p) {
+          if (reg.inside(p[0], p[1])) { const dd = reg.dist(p[0], p[1]); if (dd <= opts.tol) return; const pen = thr + dd; if (!worst || pen > worst.pen) worst = { pen: pen, z: p[0], r: p[1], inside: true }; }
+        });
+      }
+      return worst;
+    }
+    // sampled penetration into a region (cuts vs finished part)
+    function overcut(reg) {
+      if (!reg || reg.empty || !reg.loops) return null;
+      let worst = null;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i], b = pts[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / step));
+        for (let k = (i === 0 ? 0 : 1); k <= n; k++) {
+          const z = a[0] + (b[0] - a[0]) * k / n, r = a[1] + (b[1] - a[1]) * k / n;
+          const bb = reg.bbox;
+          if (z < bb[0] - Rn || z > bb[2] + Rn || r < bb[1] - Rn || r > bb[3] + Rn) continue;
+          const d = reg.dist(z, r), sd = reg.inside(z, r) ? -d : d, pen = Rn - sd;
+          if (pen > opts.tol && (!worst || pen > worst.pen)) worst = { pen: pen, z: z, r: r };
+        }
+      }
+      return worst;
+    }
+    const base = { move: m, item: it.item || '-', tool: m.tool || it.tool || '?', line: m.line };
+    const add = function (sev, kind, w, text) { out.push(Object.assign({ sev: sev, kind: kind, z: w.z, x: 2 * w.r, pen: w.pen, text: text }, base)); };
+    let w = contact(regions.fix, Rn + opts.clear);
+    if (w) add('crash', 'fix', w, m.type === 'rapid' ? 'G00 fikstüre çarpıyor' : 'Takım fikstüre giriyor');
+    if (m.type === 'rapid') {
+      w = contact(regions.part, Rn + opts.rclear);
+      if (w) add('crash', 'part', w, 'G00 parçaya çarpıyor');
+      else {
+        w = contact(regions.stock, Rn);
+        if (w) add('warn', 'stock', w, 'G00 ham malzemeden geçiyor');
+      }
+    } else {
+      w = overcut(regions.part);
+      if (w) add(m.type === 'cut' ? 'warn' : 'crash', 'over', w, m.type === 'cut' ? 'Fazla kesme (bitmiş profile giriyor)' : 'G94 hareketi parçaya giriyor');
+    }
+  });
+  return out;
+}
 
 
 // ---------- minimal XLSX writer (no external libs) ----------
@@ -358,7 +811,8 @@ function toolSummary(){
   });
   return Object.values(T).sort((a,b)=>a.tool.localeCompare(b.tool));
 }
-function render(){
+function render(){ renderTables(); if (typeof colRender==='function') colRender(true); }
+function renderTables(){
   const u=unit();
   $('bXls').disabled = programs.length===0;
   $('st').innerHTML = programs.length ? `${programs.length} program yüklendi: ` + programs.map(p=>`<span class="file">${xesc(p.prog)}</span>`).join(', ') : '';
@@ -380,12 +834,296 @@ function exportXlsx(){
   ts.forEach(t=>s1.push(['T'+t.tool, t.radii.join(', '), t.mats.join(', '), t.offsets.join(', '), t.items.length, t.items.join(', '), t.progs.join(', '), t.ci, t.passes, r3(t.len), r2(t.time), r2(t.pos), n4(t.zMin), n4(t.zMax), n4(t.xMin), n4(t.xMax)]));
   const s2=[['Program','Dosya','Item','Açıklama','Takım','Offset','Radyus','Malzeme','CHECK INSERT','Kesme geçişi','Geçiş başına yol',`Kesme yolu (${u})`,'Kesme süresi (dk)','Yaklaşma G94 (dk)',`Z min (${u})`,`Z max (${u})`,`X Ø min (${u})`,`X Ø max (${u})`,'Başlangıç satırı']];
   allItems().forEach(({p,it})=>s2.push([p.prog,p.file,it.item,it.desc,'T'+(it.tool||'?'),it.offset||'',it.radius,it.material,it.checkInsert,it.cutPasses,it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / '),r3(it.cutLen),r2(it.cutTime),r2(it.posTime),n4(it.zMin),n4(it.zMax),n4(it.xMin),n4(it.xMax),it.startLine]));
-  const blob=buildXlsx([{name:'Takım Özeti',rows:s1,widths:[9,14,12,12,11,22,24,13,13,15,16,17,12,12,13,13],colors:{12:'z',13:'z',14:'x',15:'x'}},{name:'Item Detayı',rows:s2,widths:[24,22,8,22,8,8,9,11,13,13,24,15,16,17,12,12,13,13,14],colors:{14:'z',15:'z',16:'x',17:'x'}}]);
+  const sheets=[];
+  if(dxf && colIssues.length){
+    const s3=[['Seviye','Program','Satır','Item','Takım','Hareket','Sorun',`Z (${u})`,`X Ø (${u})`,`Giriş miktarı (${u})`]];
+    colIssues.forEach(i=>s3.push([i.sev==='crash'?'ÇARPMA':'UYARI',i.prog,i.line,i.item,'T'+i.tool,i.move.type==='rapid'?'G00':i.move.type==='cut'?'Kesme':'G94',i.text,n4(i.z),n4(i.x),n4(i.pen)]));
+    sheets.push({name:'Çarpma Kontrolü',rows:s3,widths:[10,22,8,8,8,9,38,12,12,16],colors:{7:'z',8:'x'}});
+  }
+  const blob=buildXlsx([{name:'Takım Özeti',rows:s1,widths:[9,14,12,12,11,22,24,13,13,15,16,17,12,12,13,13],colors:{12:'z',13:'z',14:'x',15:'x'}},{name:'Item Detayı',rows:s2,widths:[24,22,8,22,8,8,9,11,13,13,24,15,16,17,12,12,13,13,14],colors:{14:'z',15:'z',16:'x',17:'x'}}].concat(sheets));
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download = (programs.length===1 ? programs[0].prog.replace(/[^\w.-]+/g,'_') : 'CNC_Takim_Analizi') + '_takim_analizi.xlsx';
   document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},500);
 }
-function readFiles(list){ [...list].forEach(f=>{ const r=new FileReader(); r.onload=()=>addProgram(f.name, r.result); r.readAsText(f); }); }
+// ---------- drawing + collision check UI ----------
+const ACI = { 1: 'kırmızı', 2: 'sarı', 3: 'yeşil', 4: 'camgöbeği', 5: 'mavi', 6: 'mor', 7: 'beyaz/siyah', 8: 'koyu gri', 9: 'açık gri' };
+const ACI_HEX = { 1: '#e53935', 2: '#d4b106', 3: '#2e9e44', 4: '#00a5b5', 5: '#1e5bd8', 6: '#b62fc2', 7: '#222', 8: '#666', 9: '#aaa' };
+const ROLE = { part: 'Parça (bitmiş)', fix: 'Fikstür / ayna', stock: 'Ham parça', show: 'Sadece göster', hide: 'Gizle' };
+const ROLE_COL = { part: '#1c2430', fix: '#d32f2f', stock: '#8d6e63', show: '#b0b7c1' };
+const LS = 'cncAnaliz.col.v1';
+let dxf = null;          // {name, paths, layers, insunits}
+let colIssues = [];      // last check result (with prog)
+let colMsg = '';
+const colCfg = Object.assign({ ox: 0, oy: 0, zDir: 'R', xDir: 'U', unit: 'auto', mode: 'tip', tol: '', clear: '0', rclear: '0', roles: {} },
+  (function () { try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) { return {}; } })());
+function saveCfg() { try { localStorage.setItem(LS, JSON.stringify(colCfg)); } catch (e) { } }
+
+function keyLabel(k) {
+  const i = k.lastIndexOf('|');
+  if (i < 0) return xesc(k);
+  const c = +k.slice(i + 1);
+  return xesc(k.slice(0, i)) + ` <span style="color:${ACI_HEX[c] || '#555'}">● ${ACI[c] || 'renk ' + c}</span>`;
+}
+function defaultRole(k) {
+  const i = k.lastIndexOf('|'), name = i < 0 ? k : k.slice(0, i), col = i < 0 ? null : +k.slice(i + 1);
+  if (/DIM|OLCU|ÖLÇÜ|TEXT|YAZI|DEFPOINTS|CENTER|EKSEN|HATCH|TARAMA|ANNO|NOT/i.test(name)) return 'hide';
+  if (/FIK|FIX|AYNA|CHUCK|JAW|PABU|CLAMP|BAGLA|BAĞLA|TUTUC|PALET/i.test(name)) return 'fix';
+  if (/HAM|STOCK|RAW|BLANK|DOKUM|DÖKÜM|FORG/i.test(name)) return 'stock';
+  if (/PAR[CÇ]A|PART|PROF|FINISH|BITMI|BİTMİ|NET/i.test(name)) return 'part';
+  if (col === 1) return 'fix';
+  return 'show';
+}
+function roleOf(k) { return colCfg.roles[k] || (dxf && dxf.defRoles && dxf.defRoles[k]) || defaultRole(k); }
+function computeDefaults(d) {
+  d.defRoles = {};
+  const keys = Object.keys(d.layers);
+  keys.forEach(k => d.defRoles[k] = defaultRole(k));
+  if (!keys.some(k => d.defRoles[k] === 'part')) {   // no layer named like a part: take the biggest plain group
+    const c = keys.filter(k => d.defRoles[k] === 'show').sort((a, b) => d.layers[b] - d.layers[a])[0];
+    if (c) d.defRoles[c] = 'part';
+  }
+}
+function progMetric() { return programs.some(p => p.res.metric); }
+function unitMM(u) { return u === 'mm' ? 1 : u === 'inch' ? 25.4 : null; }
+function dxfScale() {
+  const pm = progMetric() ? 1 : 25.4;
+  let du = colCfg.unit;
+  if (du === 'auto') du = dxf && dxf.insunits === 4 ? 'mm' : dxf && dxf.insunits === 1 ? 'inch' : 'same';
+  return du === 'same' ? 1 : pm / unitMM(du);
+}
+function curXf() {
+  return makeXf({ ox: +colCfg.ox || 0, oy: +colCfg.oy || 0, zDir: colCfg.zDir, xDir: colCfg.xDir, scale: dxfScale() });
+}
+function optTol() { const m = progMetric(); return colCfg.tol !== '' && !isNaN(+colCfg.tol) ? +colCfg.tol : (m ? 0.01 : 0.0005); }
+
+function loadDxf(name, text) {
+  try { dxf = parseDxf(text); dxf.name = name; computeDefaults(dxf); }
+  catch (e) { dxf = null; alert('DXF okunamadı: ' + e.message); }
+  if (dxf && !dxf.paths.length) { alert('DXF içinde çizgi/yay bulunamadı. AutoCAD\'de SAVEAS → DXF (ASCII) ile kaydettiğinden emin ol.'); }
+  colRender(true);
+}
+
+function runCheck() {
+  colIssues = []; colMsg = '';
+  if (!dxf || !programs.length) return;
+  const xf = curXf();
+  if (!xf.ok) { colMsg = 'Z ve X yönleri birbirine dik olmalı (biri yatay, biri düşey).'; return; }
+  const snap = progMetric() ? 0.01 : 0.0005;
+  const byRole = { part: [], fix: [], stock: [] };
+  dxf.paths.forEach(p => { const r = roleOf(p.key); if (byRole[r]) byRole[r].push({ closed: p.closed, pts: p.pts.map(q => xf.toP(q[0], q[1])) }); });
+  if (!byRole.part.length && !byRole.fix.length) { colMsg = 'Kontrol için en az bir katmanı “Parça” ya da “Fikstür / ayna” olarak seç.'; return; }
+  const reg = { part: buildRegion(byRole.part, snap), fix: buildRegion(byRole.fix, snap), stock: buildRegion(byRole.stock, snap) };
+  const notes = [];
+  if (byRole.part.length && !reg.part.loops) notes.push('Parça profili kapalı bir şekil oluşturmuyor: fazla kesme kontrolü yapılamadı, sadece G00 çarpması kontrol edildi. Profilin uçlarının birleştiğinden emin ol (JOIN / PEDIT).');
+  else if (reg.part.unclosed) notes.push(`Parça katmanında kapanmayan ${reg.part.unclosed} çizgi zinciri var (kontrolde sadece çizgi olarak kullanıldı).`);
+  const opts = { metric: progMetric(), tol: optTol(), clear: +colCfg.clear || 0, rclear: +colCfg.rclear || 0, center: colCfg.mode === 'center' };
+  programs.forEach(p => checkMoves(p.res.moves, reg, opts).forEach(i => { i.prog = p.prog; colIssues.push(i); }));
+  colIssues.sort((a, b) => (a.sev === b.sev ? 0 : a.sev === 'crash' ? -1 : 1) || a.prog.localeCompare(b.prog) || a.line - b.line);
+  colMsg = notes.join(' ');
+}
+
+// ---- viewer ----
+const vw = { vb: null, sel: null };
+function svgEl() { return document.getElementById('cv'); }
+function dataBox() {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const addP = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+  if (dxf) dxf.paths.forEach(p => { if (roleOf(p.key) !== 'hide') p.pts.forEach(q => addP(q[0], q[1])); });
+  const xf = curXf();
+  if (xf.ok) visMoves().forEach(({ m }) => { const a = xf.toD(m.z0, m.x0 / 2), b = xf.toD(m.z1, m.x1 / 2); addP(a[0], a[1]); addP(b[0], b[1]); });
+  if (!isFinite(x0)) return null;
+  const w = Math.max(x1 - x0, 1e-3), h = Math.max(y1 - y0, 1e-3);
+  return { x: x0 - w * 0.04, y: -(y1 + h * 0.04), w: w * 1.08, h: h * 1.08 };
+}
+function visMoves() {
+  const fp = $('fProg') ? $('fProg').value : '', ft = $('fTool') ? $('fTool').value : '', g0 = $('fG0') ? $('fG0').checked : true;
+  const out = [];
+  programs.forEach(p => { if (fp && p.prog !== fp) return; p.res.moves.forEach(m => { if (ft && (m.tool || '?') !== ft) return; if (!g0 && m.type === 'rapid') return; out.push({ p, m }); }); });
+  return out;
+}
+function fitView() { const b = dataBox(); if (b) { vw.vb = b; applyVb(); } }
+function applyVb() {
+  const s = svgEl(); if (!s || !vw.vb) return;
+  const box = s.getBoundingClientRect(), ar = box.width / Math.max(box.height, 1);
+  let { x, y, w, h } = vw.vb;
+  if (w / h < ar) { const nw = h * ar; x -= (nw - w) / 2; w = nw; } else { const nh = w / ar; y -= (nh - h) / 2; h = nh; }
+  vw.vb = { x, y, w, h };
+  s.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+  const r = w / box.width * 7;
+  s.querySelectorAll('circle.mk').forEach(c => c.setAttribute('r', r));
+}
+function drawView() {
+  const s = svgEl(); if (!s) return;
+  const xf = curXf();
+  const f = v => +v.toFixed(5);
+  let h = '';
+  if (dxf) {
+    const groups = {};
+    dxf.paths.forEach(p => { const r = roleOf(p.key); if (r === 'hide') return; (groups[r] = groups[r] || []).push('M' + p.pts.map(q => f(q[0]) + ' ' + f(-q[1])).join('L') + (p.closed ? 'Z' : '')); });
+    ['show', 'stock', 'part', 'fix'].forEach(r => { if (groups[r]) h += `<path d="${groups[r].join('')}" stroke="${ROLE_COL[r]}" stroke-width="${r === 'show' ? 1 : 1.6}" fill="none" vector-effect="non-scaling-stroke"${r === 'stock' ? ' stroke-dasharray="6 4"' : ''}/>`; });
+  }
+  if (xf.ok) {
+    const d = { rapid: [], cut: [], feed: [] };
+    const tol = progMetric() ? 0.002 : 0.0001;
+    visMoves().forEach(({ m }) => d[m.type].push('M' + movePts(m, tol).map(q => { const D = xf.toD(q[0], q[1]); return f(D[0]) + ' ' + f(-D[1]); }).join('L')));
+    h += `<path d="${d.rapid.join('')}" stroke="#f39c12" stroke-width="1" stroke-dasharray="5 4" fill="none" vector-effect="non-scaling-stroke"/>`;
+    h += `<path d="${d.feed.join('')}" stroke="#8e24aa" stroke-width="1.2" fill="none" vector-effect="non-scaling-stroke"/>`;
+    h += `<path d="${d.cut.join('')}" stroke="#1f5fbf" stroke-width="1.4" fill="none" vector-effect="non-scaling-stroke"/>`;
+    // program zero marker
+    const o = xf.toD(0, 0), zA = xf.toD(1, 0), xA = xf.toD(0, 1), L = dataBox() ? dataBox().w * 0.04 : 1;
+    const nz = [zA[0] - o[0], zA[1] - o[1]], nx = [xA[0] - o[0], xA[1] - o[1]], nzl = Math.hypot(...nz), nxl = Math.hypot(...nx);
+    h += `<line x1="${f(o[0])}" y1="${f(-o[1])}" x2="${f(o[0] + nz[0] / nzl * L)}" y2="${f(-(o[1] + nz[1] / nzl * L))}" stroke="#2e7d32" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`;
+    h += `<line x1="${f(o[0])}" y1="${f(-o[1])}" x2="${f(o[0] + nx[0] / nxl * L)}" y2="${f(-(o[1] + nx[1] / nxl * L))}" stroke="#c62828" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`;
+    const fp = $('fProg').value, ft = $('fTool').value;
+    colIssues.forEach((i, n) => {
+      if ((fp && i.prog !== fp) || (ft && i.tool !== ft)) return;
+      const D = xf.toD(i.z, i.x / 2);
+      h += `<circle class="mk${vw.sel === n ? ' sel' : ''}" data-n="${n}" cx="${f(D[0])}" cy="${f(-D[1])}" r="1" fill="${i.sev === 'crash' ? 'rgba(211,47,47,.25)' : 'rgba(245,124,0,.25)'}" stroke="${i.sev === 'crash' ? '#d32f2f' : '#f57c00'}" stroke-width="${vw.sel === n ? 3 : 1.5}" vector-effect="non-scaling-stroke"><title>N${i.line} ${xesc(i.text)}</title></circle>`;
+    });
+  }
+  s.innerHTML = h;
+  if (!vw.vb) fitView(); else applyVb();
+}
+function svgPt(e) {
+  const s = svgEl(), b = s.getBoundingClientRect();
+  return [vw.vb.x + (e.clientX - b.left) / b.width * vw.vb.w, vw.vb.y + (e.clientY - b.top) / b.height * vw.vb.h];
+}
+function initViewer() {
+  const s = svgEl();
+  let drag = null;
+  s.addEventListener('wheel', e => {
+    if (!vw.vb) return; e.preventDefault();
+    const p = svgPt(e), k = e.deltaY > 0 ? 1.25 : 0.8;
+    vw.vb = { x: p[0] - (p[0] - vw.vb.x) * k, y: p[1] - (p[1] - vw.vb.y) * k, w: vw.vb.w * k, h: vw.vb.h * k };
+    applyVb();
+  }, { passive: false });
+  s.addEventListener('mousedown', e => { if (vw.vb) drag = { x: e.clientX, y: e.clientY, vb: Object.assign({}, vw.vb) }; });
+  window.addEventListener('mouseup', () => { drag = null; });
+  s.addEventListener('mousemove', e => {
+    if (!vw.vb) return;
+    if (drag) {
+      const b = s.getBoundingClientRect();
+      vw.vb = Object.assign({}, drag.vb, { x: drag.vb.x - (e.clientX - drag.x) / b.width * drag.vb.w, y: drag.vb.y - (e.clientY - drag.y) / b.height * drag.vb.h });
+      applyVb(); return;
+    }
+    const p = svgPt(e), xf = curXf();
+    if (!xf.ok) return;
+    const q = xf.toP(p[0], -p[1]);
+    $('coord').innerHTML = `<span style="color:#2e7d32">Z ${q[0].toFixed(4)}</span> &nbsp; <span style="color:#c62828">X Ø ${(2 * q[1]).toFixed(4)}</span> &nbsp; <span class="note">(DXF ${p[0].toFixed(4)}, ${(-p[1]).toFixed(4)})</span>`;
+  });
+  s.addEventListener('click', e => { const n = e.target.getAttribute && e.target.getAttribute('data-n'); if (n != null) selIssue(+n, false); });
+}
+function selIssue(n, zoom) {
+  vw.sel = n;
+  const i = colIssues[n], xf = curXf();
+  if (zoom && i && xf.ok && vw.vb) {
+    const D = xf.toD(i.z, i.x / 2), b = dataBox(), w = b ? b.w * 0.12 : vw.vb.w;
+    vw.vb = { x: D[0] - w / 2, y: -D[1] - w / 2, w: w, h: w };
+  }
+  drawView();
+  document.querySelectorAll('#tCol tr[data-n]').forEach(tr => tr.classList.toggle('selrow', +tr.dataset.n === n));
+  if (!zoom) { const tr = document.querySelector(`#tCol tr[data-n="${n}"]`); if (tr) tr.scrollIntoView({ block: 'nearest' }); }
+}
+
+function colRender(refit) {
+  const box = $('colBody');
+  if (!dxf) {
+    $('dxfInfo').innerHTML = 'Henüz çizim yüklenmedi. AutoCAD\'de <b>SAVEAS → AutoCAD DXF</b> ile kaydet ve programla birlikte yukarıdaki kutuya sürükle.' + (programs.length ? '' : '');
+  } else {
+    const n = Object.values(dxf.layers).reduce((a, b) => a + b, 0);
+    $('dxfInfo').innerHTML = `Çizim: <span class="file">${xesc(dxf.name)}</span> — ${n} çizgi/yay, birim: ${dxf.insunits === 1 ? 'inch' : dxf.insunits === 4 ? 'mm' : 'belirtilmemiş'}`;
+  }
+  // layer table
+  if (dxf) {
+    let t = '<table><tr><th>Katman / renk</th><th class="n">Adet</th><th>Rol</th></tr>';
+    Object.keys(dxf.layers).sort().forEach(k => {
+      t += `<tr><td>${keyLabel(k)}</td><td class="n">${dxf.layers[k]}</td><td><select data-k="${xesc(k)}" class="role">` +
+        Object.keys(ROLE).map(r => `<option value="${r}"${roleOf(k) === r ? ' selected' : ''}>${ROLE[r]}</option>`).join('') + '</select></td></tr>';
+    });
+    $('layTbl').innerHTML = t + '</table>';
+    document.querySelectorAll('select.role').forEach(sel => sel.onchange = () => { colCfg.roles[sel.dataset.k] = sel.value; saveCfg(); colRender(); });
+  } else $('layTbl').innerHTML = '<span class="empty">—</span>';
+  // filters
+  const fp = $('fProg'), ft = $('fTool'), pv = fp.value, tv = ft.value;
+  fp.innerHTML = '<option value="">Tüm programlar</option>' + programs.map(p => `<option${p.prog === pv ? ' selected' : ''}>${xesc(p.prog)}</option>`).join('');
+  const tools = [...new Set(programs.flatMap(p => p.res.moves.map(m => m.tool || '?')))].sort();
+  ft.innerHTML = '<option value="">Tüm takımlar</option>' + tools.map(t => `<option value="${xesc(t)}"${t === tv ? ' selected' : ''}>T${xesc(t)}</option>`).join('');
+  $('bDxfOut').disabled = !programs.length;
+  $('tolHint').textContent = '(boş = ' + (progMetric() ? '0.01 mm' : '0.0005 inch') + ')';
+  runCheck();
+  vw.sel = null;
+  if (refit) vw.vb = null;
+  box.style.display = (dxf || programs.length) ? '' : 'none';
+  drawView();
+  // issues table
+  let h;
+  if (!dxf) h = '<span class="empty">Çarpma kontrolü için çizim (DXF) yükle. Takım yolu yukarıda yine de görünür ve DXF olarak indirilebilir.</span>';
+  else if (!programs.length) h = '<span class="empty">Çizim yüklendi; kontrol için CNC programını da yükle.</span>';
+  else if (colMsg && !colIssues.length && !/kapal/.test(colMsg)) h = `<span class="warn">${xesc(colMsg)}</span>`;
+  else {
+    const nc = colIssues.filter(i => i.sev === 'crash').length, nw = colIssues.length - nc;
+    h = (colMsg ? `<div class="warn" style="margin-bottom:6px">${xesc(colMsg)}</div>` : '') +
+      (colIssues.length ? `<div style="margin-bottom:6px"><b style="color:#d32f2f">${nc} çarpma</b> · <b style="color:#f57c00">${nw} uyarı</b> — satıra tıkla, çizimde gösterilsin.</div>`
+        : '<div style="color:#2e7d32;font-weight:600">✔ Sorun bulunmadı (seçili katmanlara göre).</div>');
+    if (colIssues.length) {
+      h += `<table><tr><th>Seviye</th><th>Program</th><th class="n">Satır</th><th>Item</th><th>Takım</th><th>Hareket</th><th>Sorun</th><th class="n z">Z</th><th class="n x">X Ø</th><th class="n">Giriş miktarı</th></tr>`;
+      colIssues.slice(0, 2000).forEach((i, n) => {
+        h += `<tr data-n="${n}" style="cursor:pointer"><td><b style="color:${i.sev === 'crash' ? '#d32f2f' : '#f57c00'}">${i.sev === 'crash' ? 'ÇARPMA' : 'UYARI'}</b></td><td>${xesc(i.prog)}</td><td class="n">${i.line}</td><td>${xesc(i.item)}</td><td>T${xesc(i.tool)}</td><td>${i.move.type === 'rapid' ? 'G00' : i.move.type === 'cut' ? 'Kesme' : 'G94'}</td><td>${xesc(i.text)}</td><td class="n z">${f4(i.z)}</td><td class="n x">${f4(i.x)}</td><td class="n">${f4(i.pen)}</td></tr>`;
+      });
+      h += '</table>';
+    }
+  }
+  $('tCol').innerHTML = h;
+  document.querySelectorAll('#tCol tr[data-n]').forEach(tr => tr.onclick = () => selIssue(+tr.dataset.n, true));
+}
+
+// ---- toolpath -> DXF (R12, opens in AutoCAD LT) ----
+function exportPathDxf() {
+  const xf = curXf(); if (!xf.ok) { alert('Z ve X yönleri birbirine dik olmalı.'); return; }
+  const s = dxfScale(), out = ['0', 'SECTION', '2', 'HEADER', '9', '$ACADVER', '1', 'AC1009', '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES'];
+  const n = v => (+v.toFixed(6)).toString();
+  const lay = t => t.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 60);
+  const col = { rapid: 2, cut: 5, feed: 6 }, nm = { rapid: 'G00', cut: 'KESME', feed: 'G94' };
+  const b = dataBox(), th = b ? Math.max(b.w, b.h) * 0.006 : 0.05;
+  visMoves().forEach(({ p, m }) => {
+    const L = lay(`CNC_${p.prog}_T${m.tool || 'X'}_${nm[m.type]}`);
+    const a = xf.toD(m.z0, m.x0 / 2), e = xf.toD(m.z1, m.x1 / 2);
+    if (m.arc) {
+      const c = xf.toD(m.arc.cz, m.arc.cr), ccw = (!m.arc.cw) !== xf.flip;
+      const ang = q => Math.atan2(q[1] - c[1], q[0] - c[0]) * 180 / Math.PI;
+      const sA = ccw ? ang(a) : ang(e), eA = ccw ? ang(e) : ang(a);
+      out.push('0', 'ARC', '8', L, '62', col[m.type], '10', n(c[0]), '20', n(c[1]), '30', '0', '40', n(m.arc.R * s), '50', n(sA), '51', n(eA));
+    } else out.push('0', 'LINE', '8', L, '62', col[m.type], '10', n(a[0]), '20', n(a[1]), '30', '0', '11', n(e[0]), '21', n(e[1]), '31', '0');
+  });
+  const fp = $('fProg').value, ft = $('fTool').value;
+  colIssues.forEach(i => {
+    if ((fp && i.prog !== fp) || (ft && i.tool !== ft)) return;
+    const D = xf.toD(i.z, i.x / 2), L = i.sev === 'crash' ? 'CNC_CARPMA' : 'CNC_UYARI';
+    out.push('0', 'CIRCLE', '8', L, '62', i.sev === 'crash' ? '1' : '30', '10', n(D[0]), '20', n(D[1]), '30', '0', '40', n(th * 1.5));
+    out.push('0', 'TEXT', '8', L, '62', i.sev === 'crash' ? '1' : '30', '10', n(D[0] + th * 2), '20', n(D[1] + th * 2), '30', '0', '40', n(th), '1', `N${i.line} ${i.text}`.replace(/[^\x20-\x7E]/g, c => ({ 'ç': 'c', 'Ç': 'C', 'ğ': 'g', 'Ğ': 'G', 'ı': 'i', 'İ': 'I', 'ö': 'o', 'Ö': 'O', 'ş': 's', 'Ş': 'S', 'ü': 'u', 'Ü': 'U' }[c] || '?')));
+  });
+  out.push('0', 'ENDSEC', '0', 'EOF');
+  const blob = new Blob([out.join('\r\n') + '\r\n'], { type: 'application/dxf' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = (programs.length === 1 ? programs[0].prog.replace(/[^\w.-]+/g, '_') : 'CNC') + '_takim_yolu.dxf';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
+function initCol() {
+  ['ox', 'oy', 'zDir', 'xDir', 'unit', 'mode', 'tol', 'clear', 'rclear'].forEach(k => {
+    const el = $('c_' + k); el.value = colCfg[k];
+    el.onchange = () => { if (colCfg[k] === el.value) return; colCfg[k] = el.value; saveCfg(); colRender(['ox', 'oy', 'zDir', 'xDir', 'unit'].includes(k)); };
+  });
+  ['fProg', 'fTool', 'fG0'].forEach(id => $(id).onchange = () => { drawView(); });
+  $('bFit').onclick = fitView;
+  $('bDxfOut').onclick = exportPathDxf;
+  $('bDxfClr').onclick = () => { dxf = null; colRender(true); };
+  initViewer();
+  window.addEventListener('resize', applyVb);
+  colRender(true);
+}
+
+function readFiles(list){ [...list].forEach(f=>{ const r=new FileReader(); r.onload=()=>{ const t=r.result; if(/\.dxf$/i.test(f.name) || /^\s*0\s*\r?\n\s*SECTION/.test(t)) loadDxf(f.name, t); else addProgram(f.name, t); }; r.readAsText(f); }); }
 const dz=$('drop');
 dz.onclick=()=>$('fi').click();
 $('fi').onchange=e=>{ readFiles(e.target.files); e.target.value=''; };
@@ -395,6 +1133,7 @@ dz.addEventListener('drop',e=>readFiles(e.dataTransfer.files));
 $('bPaste').onclick=()=>{ const t=$('ta').value.trim(); if(t){ addProgram('Yapıştırılan '+(programs.length+1), t); $('ta').value=''; } };
 $('bXls').onclick=exportXlsx;
 $('bClr').onclick=()=>{ programs.length=0; render(); };
+initCol();
 </script>
 </body>
 </html>
