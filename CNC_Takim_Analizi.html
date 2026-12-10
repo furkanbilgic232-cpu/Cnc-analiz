@@ -112,6 +112,7 @@
       <div class="row">
         <select id="fProg"></select> <select id="fTool"></select>
         <label><input type="checkbox" id="fG0" checked> G00 göster</label>
+        <button id="bAuto" class="ghost" title="Program sıfırı yerinde kalır; Z ve X yönlerinin 8 olasılığı denenir, takım yolunun parça profiline en iyi oturduğu seçilir">Yönü otomatik bul</button>
         <button id="bFit" class="ghost">Sığdır</button>
         <button id="bDxfOut" class="ghost">Takım yolunu DXF indir (AutoCAD)</button>
         <button id="bDxfClr" class="ghost">Çizimi kaldır</button>
@@ -230,8 +231,9 @@ function parseProgram(text, opts) {
     }
     ms.forEach(function (mm) { if (mm === 3 || mm === 4) st.spindle = true; else if (mm === 5) st.spindle = false; });
 
-    // motion (skip G28/G92/G50 lines)
-    if (hasG(28) || hasG(92) || hasG(50) || hasG(4)) return;
+    // motion: skip reference / machine-coordinate / data-setting / macro lines and canned-cycle
+    // definition lines (in G71/G72/G73/G76 the U, W words are depths & allowances, not moves)
+    if ([28, 30, 92, 50, 4, 10, 53, 65, 71, 72, 73, 76].some(hasG)) return;
     const hasXZ = ('X' in words) || ('Z' in words) || ('U' in words) || ('W' in words);
     if (!hasXZ) return;
     let nx = st.X, nz = st.Z;
@@ -854,6 +856,7 @@ const LS = 'cncAnaliz.col.v1';
 let dxf = null;          // {name, paths, layers, insunits}
 let colIssues = [];      // last check result (with prog)
 let colMsg = '';
+let colFit = null;     // % of cutting points lying on the part outline
 const colCfg = Object.assign({ ox: 0, oy: 0, zDir: 'R', xDir: 'U', unit: 'auto', mode: 'tip', tol: '', clear: '0', rclear: '0', roles: {} },
   (function () { try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) { return {}; } })());
 function saveCfg() { try { localStorage.setItem(LS, JSON.stringify(colCfg)); } catch (e) { } }
@@ -918,6 +921,13 @@ function runCheck() {
   else if (reg.part.unclosed) notes.push(`Parça katmanında kapanmayan ${reg.part.unclosed} çizgi zinciri var (kontrolde sadece çizgi olarak kullanıldı).`);
   const opts = { metric: progMetric(), tol: optTol(), clear: +colCfg.clear || 0, rclear: +colCfg.rclear || 0, center: colCfg.mode === 'center' };
   programs.forEach(p => checkMoves(p.res.moves, reg, opts).forEach(i => { i.prog = p.prog; colIssues.push(i); }));
+  // placement sanity: do cutting points touch the part outline at all?
+  colFit = null;
+  if (!reg.part.empty) {
+    const t = progMetric() ? 0.3 : 0.012; let n = 0, on = 0;
+    programs.forEach(p => p.res.moves.forEach(m => { if (m.type === 'rapid' || n >= 4000) return; n++; if (reg.part.dist(m.z1, m.x1 / 2) <= t) on++; }));
+    if (n) colFit = Math.round(100 * on / n);
+  }
   colIssues.sort((a, b) => (a.sev === b.sev ? 0 : a.sev === 'crash' ? -1 : 1) || a.prog.localeCompare(b.prog) || a.line - b.line);
   colMsg = notes.join(' ');
 }
@@ -1062,9 +1072,11 @@ function colRender(refit) {
   else if (colMsg && !colIssues.length && !/kapal/.test(colMsg)) h = `<span class="warn">${xesc(colMsg)}</span>`;
   else {
     const nc = colIssues.filter(i => i.sev === 'crash').length, nw = colIssues.length - nc;
-    h = (colMsg ? `<div class="warn" style="margin-bottom:6px">${xesc(colMsg)}</div>` : '') +
+    const bad = colFit != null && colFit < 10;
+    h = (bad ? `<div style="background:#fff3e0;border:1px solid #f57c00;border-radius:7px;padding:8px 10px;margin-bottom:8px;color:#8a4b00"><b>⚠ Takım yolu çizimle örtüşmüyor</b> (kesme noktalarının yalnız %${colFit}'i parça çizgisine yakın). Sonuçlar güvenilir değil: program sıfırının yerini, Z/X yönlerini ve DXF birimini kontrol et ya da <b>Yönü otomatik bul</b>'a bas.</div>` : '') +
+      (colMsg ? `<div class="warn" style="margin-bottom:6px">${xesc(colMsg)}</div>` : '') +
       (colIssues.length ? `<div style="margin-bottom:6px"><b style="color:#d32f2f">${nc} çarpma</b> · <b style="color:#f57c00">${nw} uyarı</b> — satıra tıkla, çizimde gösterilsin.</div>`
-        : '<div style="color:#2e7d32;font-weight:600">✔ Sorun bulunmadı (seçili katmanlara göre).</div>');
+        : bad ? '' : '<div style="color:#2e7d32;font-weight:600">✔ Sorun bulunmadı (seçili katmanlara göre).</div>');
     if (colIssues.length) {
       h += `<table><tr><th>Seviye</th><th>Program</th><th class="n">Satır</th><th>Item</th><th>Takım</th><th>Hareket</th><th>Sorun</th><th class="n z">Z</th><th class="n x">X Ø</th><th class="n">Giriş miktarı</th></tr>`;
       colIssues.slice(0, 2000).forEach((i, n) => {
@@ -1109,6 +1121,34 @@ function exportPathDxf() {
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
 
+// try the 8 axis orientations (origin kept) and keep the one where cutting points sit on the part outline
+function autoOrient() {
+  if (!dxf || !programs.length) { alert('Önce program ve çizimi yükle.'); return; }
+  let src = dxf.paths.filter(p => roleOf(p.key) === 'part');
+  if (!src.length) src = dxf.paths.filter(p => roleOf(p.key) !== 'hide');
+  const reg = buildRegion(src.map(p => ({ closed: p.closed, pts: p.pts })), 1e-9);
+  let pts = [];
+  programs.forEach(p => p.res.moves.forEach(m => { if (m.type !== 'rapid') pts.push([m.z1, m.x1 / 2]); }));
+  if (pts.length > 4000) { const k = pts.length / 4000; pts = Array.from({ length: 4000 }, (_, i) => pts[Math.floor(i * k)]); }
+  if (!pts.length) { alert('Programda kesme hareketi bulunamadı.'); return; }
+  const scale = dxfScale(), tol = scale * (progMetric() ? 0.3 : 0.012);
+  let best = null;
+  const D = ['R', 'L', 'U', 'D'];
+  D.forEach(z => D.forEach(x => {
+    const xf = makeXf({ ox: +colCfg.ox || 0, oy: +colCfg.oy || 0, zDir: z, xDir: x, scale: scale });
+    if (!xf.ok) return;
+    let n = 0;
+    pts.forEach(q => { const d = xf.toD(q[0], q[1]); if (reg.dist(d[0], d[1]) <= tol) n++; });
+    if (!best || n > best.n) best = { z, x, n };
+  }));
+  const pct = Math.round(100 * best.n / pts.length);
+  const name = { R: 'sağa', L: 'sola', U: 'yukarı', D: 'aşağı' };
+  colCfg.zDir = best.z; colCfg.xDir = best.x; $('c_zDir').value = best.z; $('c_xDir').value = best.x; saveCfg();
+  colRender(true);
+  alert(`Seçilen yön: Z+ ${name[best.z]}, X+ ${name[best.x]}.\nKesme noktalarının %${pct}'i parça çizgisine oturuyor.` +
+    (pct < 30 ? '\n\nOran düşük: program sıfırının yeri (x, y) ya da DXF birimi yanlış olabilir. AutoCAD\'de ID ile Z0/X0 noktasını tekrar kontrol et.' : ''));
+}
+
 function initCol() {
   ['ox', 'oy', 'zDir', 'xDir', 'unit', 'mode', 'tol', 'clear', 'rclear'].forEach(k => {
     const el = $('c_' + k); el.value = colCfg[k];
@@ -1116,6 +1156,7 @@ function initCol() {
   });
   ['fProg', 'fTool', 'fG0'].forEach(id => $(id).onchange = () => { drawView(); });
   $('bFit').onclick = fitView;
+  $('bAuto').onclick = autoOrient;
   $('bDxfOut').onclick = exportPathDxf;
   $('bDxfClr').onclick = () => { dxf = null; colRender(true); };
   initViewer();
