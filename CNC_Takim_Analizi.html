@@ -134,9 +134,10 @@
         <b style="color:#f57c00">UYARI</b>: kesme bitmiş profilin içine toleranstan fazla giriyor (fazla kesme); G00 ham malzemeden geçiyor.
         <b>Giriş miktarı</b> = takımın şeklin içine ne kadar girdiği. Kontrol 2 boyutlu kesit üzerinde yapılır; takım tutucu gövdesi ve tezgah offsetleri hesaba girmez.
         Bir hareket, bir önceki hareketin bittiği noktada parçaya değerek başlıyorsa (ör. yüzeyden geri çekilme) bu temas sayılmaz.<br>
-        <b>Tutucular:</b> her takımın tutucusunu <code>TUTUCU_T03</code> adlı katmana (03 = takım no), kesici ucu istersen <code>UC_T03</code> katmanına kapalı polyline olarak çiz.
-        Aynı katmana, programın takip ettiği noktaya (teorik uç ya da radyüs merkezi, programdaki noktayla aynı) bir <code>POINT</code> koy. Tutucu tezgahtaki duruşuyla, çizimle aynı yönde çizilmeli; çizimin neresinde durduğu önemli değil.
-        Tutucu her hareket boyunca kaydırılarak <b>parça (bitmiş profil)</b> ve <b>fikstür</b> ile, kesici uç yalnız fikstür ile kontrol edilir. Ham malzeme tutucu kontrolüne girmez.
+        <b>Takımlar:</b> her takımı (tutucu + uç) <code>T03</code> adlı katmana (03 = takım no) gerçek ölçüde, tezgahtaki duruşuyla çiz; çizimin neresinde durduğu önemli değil. Uç radyüsünü yay olarak çiz (<code>FILLET</code>).
+        Sayfa item'daki RAD değerine en yakın yayı uç radyüsü sayar; merkezini (ya da “Programdaki nokta” ayarına göre teorik ucu) takım yolunun üstüne oturtur ve takımı her hareket boyunca kaydırır.
+        Takım <b>bitmiş parça</b> ve <b>fikstür</b> ile kontrol edilir; ucun radyüs bölgesindeki temas kesme sayılır. Ham malzeme bu kontrole girmez.
+        İstersen tutucuyu <code>TUTUCU_T03</code>, ucu <code>UC_T03</code> katmanına ayrı çizebilir ya da programlanan noktayı bir <code>POINT</code> ile kendin belirtebilirsin.
       </div>
     </div>
   </div>
@@ -392,6 +393,7 @@ function parseDxf(text) {
 
   const paths = [];   // {layer, pts:[[x,y]...], closed, type}
   const points = [];  // POINT entities {layer, x, y}
+  const arcs = [];    // true arcs {layer, full, p:[start, mid, end]} (for finding a tool's nose radius)
   const tol = insunits === 4 ? 0.001 : insunits === 1 ? 0.00004 : 0.0001;
   let curColor = 256;
   function emit(layer, pts, closed, type, M) {
@@ -414,7 +416,10 @@ function parseDxf(text) {
         const cx = num(r, 10), cy = num(r, 20), R = num(r, 40);
         let a0 = 0, a1 = 360;
         if (t === 'ARC') { a0 = num(r, 50); a1 = num(r, 51); while (a1 <= a0) a1 += 360; }
-        emit(layer, arcPts(cx, cy, R, a0 * Math.PI / 180, (a1 - a0) * Math.PI / 180, tol), t === 'CIRCLE', t, ocs);
+        const ap = arcPts(cx, cy, R, a0 * Math.PI / 180, (a1 - a0) * Math.PI / 180, tol), L = ap.length - 1;
+        emit(layer, ap, t === 'CIRCLE', t, ocs);
+        const sel = t === 'CIRCLE' ? [0, L >> 2, L >> 1] : [0, L >> 1, L];
+        if (L >= 2) arcs.push({ layer: layer, full: t === 'CIRCLE', p: sel.map(i => ocs(ap[i][0], ap[i][1])) });
       } else if (t === 'LWPOLYLINE') {
         const v = []; let last = null;
         r.g.forEach(function (g) {
@@ -423,13 +428,13 @@ function parseDxf(text) {
           else if (g[0] === 42 && last) last.b = +g[1];
         });
         const closed = (num(r, 70) & 1) === 1;
-        emit(layer, bulgePts(v, closed, tol), closed, t, ocs);
+        emit(layer, bulgePts(v, closed, tol, (a, m, b) => arcs.push({ layer: layer, full: false, p: [ocs(a[0], a[1]), ocs(m[0], m[1]), ocs(b[0], b[1])] })), closed, t, ocs);
       } else if (t === 'POLYLINE') {
         const fl = num(r, 70);
         if (fl & (16 | 64)) return;   // 3D mesh / polyface
         const v = r.verts.filter(function (q) { return !(num(q, 70) & 16); })
           .map(function (q) { return { x: num(q, 10), y: num(q, 20), b: num(q, 42) }; });
-        emit(layer, bulgePts(v, (fl & 1) === 1, tol), (fl & 1) === 1, t, ocs);
+        emit(layer, bulgePts(v, (fl & 1) === 1, tol, (a, m, b) => arcs.push({ layer: layer, full: false, p: [ocs(a[0], a[1]), ocs(m[0], m[1]), ocs(b[0], b[1])] })), (fl & 1) === 1, t, ocs);
       } else if (t === 'ELLIPSE') {
         const cx = num(r, 10), cy = num(r, 20), mx = num(r, 11), my = num(r, 21), ratio = num(r, 40, 1);
         let p0 = num(r, 41, 0), p1 = num(r, 42, 2 * Math.PI); while (p1 <= p0) p1 += 2 * Math.PI;
@@ -469,7 +474,7 @@ function parseDxf(text) {
   walk(top, function (x, y) { return [x, y]; }, null, 0, null);
   const layers = {};
   paths.forEach(function (p) { layers[p.key] = (layers[p.key] || 0) + 1; });
-  return { paths: paths, layers: layers, insunits: insunits, points: points };
+  return { paths: paths, layers: layers, insunits: insunits, points: points, arcs: arcs };
 
   function val(r, c) { for (let i = 0; i < r.g.length; i++) if (r.g[i][0] === c) return r.g[i][1]; return null; }
   function num(r, c, d) { const v = val(r, c); return v == null ? (d || 0) : parseFloat(v); }
@@ -481,7 +486,7 @@ function arcPts(cx, cy, R, a0, sweep, tol) {
   for (let i = 0; i <= n; i++) { const a = a0 + sweep * i / n; out.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]); }
   return out;
 }
-function bulgePts(v, closed, tol) {
+function bulgePts(v, closed, tol, onArc) {
   const out = [];
   const n = v.length;
   for (let i = 0; i < n; i++) {
@@ -496,6 +501,7 @@ function bulgePts(v, closed, tol) {
       const cx = (p.x + q.x) / 2 - dy / d * h, cy = (p.y + q.y) / 2 + dx / d * h;
       const a = arcPts(cx, cy, R, Math.atan2(p.y - cy, p.x - cx), th, tol);
       for (let j = 1; j < a.length - 1; j++) out.push(a[j]);
+      if (onArc && a.length > 2) onArc([p.x, p.y], a[(a.length - 1) >> 1], [q.x, q.y]);
     }
   }
   if (closed && out.length > 2) out.push(out[0].slice());
@@ -658,26 +664,63 @@ function movePts(m, tol) {
 
 // opts: {metric, tol (overcut tolerance), clear (fixture clearance), rclear (rapid clearance), center (path = nose centre)}
 // regions: {part, fix, stock} built with buildRegion in program space
-// Tool holders. Layer TUTUCU_T03 / HOLDER_T03 = holder body of tool 03, UC_T03 / INSERT_T03 = insert outline.
-// A POINT on the holder (or insert) layer marks the programmed point of that tool.
+// Tools drawn in the DXF. Layer T03 / TAKIM_T03 = whole tool (holder + insert) of tool 03.
+// Optional split: TUTUCU_T03 (holder body) and UC_T03 (insert). No reference point needed: the nose radius
+// (the arc closest to the item's RAD, else the smallest arc) gives the nose centre / theoretical tip.
+// A POINT on the tool's layer, if present, overrides that and is used as the programmed point.
 function toolLayer(name) {
-  const m = String(name).match(/^\s*(TUTUCU|HOLDER|TUT|UC|UÇ|INSERT|KESICI)[\s_\-]*T?(\d+)\s*$/i);
+  const m = String(name).match(/^\s*(?:(TAKIM|TOOL|TUTUCU|HOLDER|TUT|UC|UÇ|INSERT|KESICI)[\s_\-]*T?|T[\s_\-]*)(\d{1,4})\s*$/i);
   if (!m) return null;
   const d = m[2], tool = String(parseInt(d.length >= 3 ? d.slice(0, d.length - 2) : d, 10)).padStart(2, '0');
-  return { kind: /^(UC|UÇ|INSERT|KESICI)$/i.test(m[1]) ? 'insert' : 'holder', tool: tool };
+  const w = (m[1] || 'T').toUpperCase();
+  return { kind: /^(UC|UÇ|INSERT|KESICI)$/.test(w) ? 'insert' : /^(TUTUCU|HOLDER|TUT)$/.test(w) ? 'holder' : 'tool', tool: tool };
 }
-// returns {tool: {body:[{closed, pts:[[dz,dr]]}], ins:[...], ok, msg}}  offsets in program space relative to the programmed point
-function buildHolders(d, xf) {
+function circ3(a, b, c) {
+  const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+  if (Math.abs(d) < 1e-15) return null;
+  const A = a[0] * a[0] + a[1] * a[1], B = b[0] * b[0] + b[1] * b[1], C = c[0] * c[0] + c[1] * c[1];
+  const x = (A * (b[1] - c[1]) + B * (c[1] - a[1]) + C * (a[1] - b[1])) / d, y = (A * (c[0] - b[0]) + B * (a[0] - c[0]) + C * (b[0] - a[0])) / d;
+  return [x, y, Math.hypot(a[0] - x, a[1] - y)];
+}
+// opts: {center: bool (program point = nose centre), rad: {tool: RAD}}
+// returns {tool: {main:[paths], ins:[paths], ok, msg, info, noseOff:[dz,dr] (centre rel. to programmed point), noseR}}
+function buildHolders(d, xf, opts) {
+  opts = opts || {};
   const H = {};
-  const get = t => H[t] || (H[t] = { tool: t, body: [], ins: [], ref: null, ok: false, msg: '' });
-  d.paths.forEach(p => { const tl = toolLayer(p.layer); if (tl) get(tl.tool)[tl.kind === 'insert' ? 'ins' : 'body'].push(p); });
-  (d.points || []).forEach(q => { const tl = toolLayer(q.layer); if (tl && !get(tl.tool).ref) get(tl.tool).ref = [q.x, q.y]; });
+  const get = t => H[t] || (H[t] = { tool: t, main: [], ins: [], arcs: [], ref: null, ok: false, msg: '', info: '', noseOff: null, noseR: 0 });
+  d.paths.forEach(p => { const tl = toolLayer(p.layer); if (tl) get(tl.tool)[tl.kind === 'insert' ? 'ins' : 'main'].push(p); });
+  (d.arcs || []).forEach(a => { const tl = toolLayer(a.layer); if (tl) get(tl.tool).arcs.push(Object.assign({ ins: tl.kind === 'insert' }, a)); });
+  (d.points || []).forEach(q => { const tl = toolLayer(q.layer); if (tl && !get(tl.tool).ref) get(tl.tool).ref = xf.toP(q.x, q.y); });
   Object.values(H).forEach(h => {
-    if (!h.ref) { h.msg = `T${h.tool}: referans noktası (POINT) yok`; h.body = []; h.ins = []; return; }
-    const r0 = xf.toP(h.ref[0], h.ref[1]);
-    const rel = p => ({ closed: p.closed, pts: p.pts.map(q => { const a = xf.toP(q[0], q[1]); return [a[0] - r0[0], a[1] - r0[1]]; }) });
-    h.body = h.body.map(rel); h.ins = h.ins.map(rel);
-    h.ok = h.body.length + h.ins.length > 0;
+    // nose radius: arcs in program space
+    const rad = opts.rad && opts.rad[h.tool];
+    let best = null;
+    h.arcs.forEach(a => {
+      const P = a.p.map(q => xf.toP(q[0], q[1])), c = circ3(P[0], P[1], P[2]);
+      if (!c) return;
+      const score = rad ? Math.abs(c[2] - rad) : c[2];
+      if (!best || score < best.score - 1e-12 || (Math.abs(score - best.score) < 1e-12 && a.ins && !best.ins)) best = { score, c, mid: a.full ? null : P[1], ins: a.ins };
+    });
+    if (best && rad && Math.abs(best.c[2] - rad) > Math.max(0.5 * rad, 1e-3)) best.warn = true;
+    let ref = h.ref;
+    if (best) {
+      const C = [best.c[0], best.c[1]], R = best.c[2];
+      h.noseR = R;
+      if (!ref) {
+        if (opts.center || !best.mid) ref = C;
+        else {   // imaginary tool tip: corner of the nose circle's box on the cutting side (Fanuc tip direction)
+          const u = [best.mid[0] - C[0], best.mid[1] - C[1]], L = Math.hypot(u[0], u[1]) || 1;
+          const sg = v => Math.abs(v / L) < 0.38 ? 0 : Math.sign(v);
+          ref = [C[0] + R * sg(u[0]), C[1] + R * sg(u[1])];
+        }
+      }
+      h.noseOff = [C[0] - ref[0], C[1] - ref[1]];
+      h.info = `uç R${+R.toFixed(4)}` + (h.ref ? ', POINT' : opts.center ? ', merkez' : ', teorik uç') + (best.warn ? ` (RAD ${rad} ile uyuşmuyor!)` : '');
+    }
+    if (!ref) { h.msg = `T${h.tool}: uç radyüsü (yay) bulunamadı`; h.main = []; h.ins = []; return; }
+    const rel = p => ({ closed: p.closed, pts: p.pts.map(q => { const a = xf.toP(q[0], q[1]); return [a[0] - ref[0], a[1] - ref[1]]; }) });
+    h.main = h.main.map(rel); h.ins = h.ins.map(rel);
+    h.ok = h.main.length + h.ins.length > 0;
   });
   return H;
 }
@@ -691,15 +734,17 @@ function shapeOf(paths) {
     const a = q[0], b = q[q.length - 1];
     if (p.closed || Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9) polys.push(q);
   });
-  const inside = (x, y) => { let c = false; polys.forEach(q => { for (let i = 0, j = q.length - 1; i < q.length; j = i++) { if ((q[i][1] > y) !== (q[j][1] > y) && x < q[j][0] + (y - q[j][1]) * (q[i][0] - q[j][0]) / (q[i][1] - q[j][1])) c = !c; } }); return c; };
+  const inPoly = (q, x, y) => { let c = false; for (let i = 0, j = q.length - 1; i < q.length; j = i++) { if ((q[i][1] > y) !== (q[j][1] > y) && x < q[j][0] + (y - q[j][1]) * (q[i][0] - q[j][0]) / (q[i][1] - q[j][1])) c = !c; } return c; };
+  const inside = (x, y) => polys.some(q => inPoly(q, x, y));   // insert drawn over holder: inside either
   return { edges, polys, inside, bbox: [x0, y0, x1, y1], empty: !edges.length };
 }
-// sweep each tool's holder / insert along its moves; report first contact per move and region
+// sweep each tool's shape along its moves; report first contact per move and region.
+// Against the finished part, contacts inside the nose zone (1.5 x nose radius around the nose centre) are cutting, not collisions.
 function checkHolders(moves, holders, regions, opts) {
   const out = [];
   const step = opts.metric ? 0.1 : 0.004, atol = opts.metric ? 0.0005 : 0.00002;
   const shapes = {};
-  Object.values(holders).forEach(h => { if (h.ok) shapes[h.tool] = { body: shapeOf(h.body), ins: shapeOf(h.ins) }; });
+  Object.values(holders).forEach(h => { if (h.ok) shapes[h.tool] = { main: shapeOf(h.main), ins: shapeOf(h.ins), h: h }; });
   moves.forEach(m => {
     const S = shapes[m.tool]; if (!S) return;
     const pts = movePts(m, atol);
@@ -708,27 +753,42 @@ function checkHolders(moves, holders, regions, opts) {
       const a = pts[i], b = pts[i + 1], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
       for (let k = (i === 0 ? 0 : 1); k <= n; k++) pos.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
     }
-    const it = m.item || {};
-    const tests = [[S.body, regions.part, opts.hclear, 'Tutucu parçaya çarpıyor'], [S.body, regions.fix, Math.max(opts.hclear, opts.clear), 'Tutucu fikstüre çarpıyor'],
-                   [S.ins, regions.fix, opts.clear, 'Kesici uç gövdesi fikstüre çarpıyor']];
-    tests.forEach(([sh, reg, thr, text]) => {
+    const it = m.item || {}, h = S.h;
+    const zoneR = h.noseOff ? 1.5 * h.noseR + opts.tol : -1;
+    const tests = [[S.main, regions.part, opts.hclear, true, 'Takım/tutucu parçaya çarpıyor'], [S.main, regions.fix, Math.max(opts.hclear, opts.clear), false, 'Takım/tutucu fikstüre çarpıyor'],
+                   [S.ins, regions.part, opts.hclear, true, 'Kesici uç parçaya sürtüyor'], [S.ins, regions.fix, opts.clear, false, 'Kesici uç fikstüre çarpıyor']];
+    tests.forEach(([sh, reg, thr, nose, text]) => {
       if (!reg || reg.empty || sh.empty) return;
+      if (nose && zoneR < 0 && sh === S.ins) return;   // insert vs part only makes sense with a known nose
       const rb = reg.bbox, e = thr + 1e-9;
       let hit = null;
       for (let k = 0; k < pos.length && !hit; k++) {
         const pz = pos[k][0], pr = pos[k][1];
+        const nz = h.noseOff ? pz + h.noseOff[0] : 0, nr = h.noseOff ? pr + h.noseOff[1] : 0;
+        const inZone = (z, r) => nose && zoneR > 0 && Math.hypot(z - nz, r - nr) <= zoneR;
         const bx0 = sh.bbox[0] + pz - e, by0 = sh.bbox[1] + pr - e, bx1 = sh.bbox[2] + pz + e, by1 = sh.bbox[3] + pr + e;
         if (bx1 < rb[0] || bx0 > rb[2] || by1 < rb[1] || by0 > rb[3]) continue;
         reg.near(bx0, by0, bx1, by1, s => {
           if (hit) return;
           for (let j = 0; j < sh.edges.length; j++) {
             const g = sh.edges[j];
-            const d = segSegDist(g[0] + pz, g[1] + pr, g[2] + pz, g[3] + pr, s[0], s[1], s[2], s[3]);
-            if (d[0] < e) { hit = { z: d[1], r: d[2], tz: pz, tr: pr, pen: thr - d[0] }; return; }
+            const ax = g[0] + pz, ay = g[1] + pr, bx = g[2] + pz, by = g[3] + pr;
+            const d = segSegDist(ax, ay, bx, by, s[0], s[1], s[2], s[3]);
+            if (d[0] >= e) continue;
+            if (inZone(d[1], d[2])) {
+              // contact at the nose; the rest of this edge may still touch further away: test its far end portions
+              const far = [[ax, ay], [bx, by]].filter(v => !inZone(v[0], v[1]));
+              const f2 = far.map(v => segPtDist(s[0], s[1], s[2], s[3], v[0], v[1])).find(q => q[0] < e);
+              if (!f2) continue;
+            }
+            hit = { z: d[1], r: d[2], tz: pz, tr: pr, pen: thr - d[0] }; return;
           }
-          if (sh.inside(s[0] - pz, s[1] - pr)) hit = { z: s[0], r: s[1], tz: pz, tr: pr, pen: null };
+          [[s[0], s[1]], [s[2], s[3]]].forEach(v => { if (!hit && !inZone(v[0], v[1]) && sh.inside(v[0] - pz, v[1] - pr)) hit = { z: v[0], r: v[1], tz: pz, tr: pr, pen: null }; });
         });
-        if (!hit && sh.edges.length && reg.inside(sh.edges[0][0] + pz, sh.edges[0][1] + pr)) hit = { z: sh.edges[0][0] + pz, r: sh.edges[0][1] + pr, tz: pz, tr: pr, pen: null };
+        if (!hit && sh.edges.length) {
+          const v = sh.edges.find(g => !inZone(g[0] + pz, g[1] + pr));
+          if (v && reg.inside(v[0] + pz, v[1] + pr)) hit = { z: v[0] + pz, r: v[1] + pr, tz: pz, tr: pr, pen: null };
+        }
       }
       if (hit) out.push({ sev: 'crash', kind: 'holder', text: text, z: hit.z, x: 2 * hit.r, tz: hit.tz, tr: hit.tr, pen: hit.pen, move: m, item: it.item || '-', tool: m.tool || '?', line: m.line });
     });
@@ -967,13 +1027,13 @@ function defaultRole(k) {
   if (col === 1) return 'fix';
   return 'show';
 }
-function roleOf(k) { const tl = toolLayer(k.split('|')[0]); if (tl) return tl.kind; return colCfg.roles[k] || (dxf && dxf.defRoles && dxf.defRoles[k]) || defaultRole(k); }
+function roleOf(k) { const tl = toolLayer(k.split('|')[0]); if (tl) return tl.kind === 'insert' ? 'insert' : 'holder'; return colCfg.roles[k] || (dxf && dxf.defRoles && dxf.defRoles[k]) || defaultRole(k); }
 function computeDefaults(d) {
   d.defRoles = {};
   const keys = Object.keys(d.layers);
   keys.forEach(k => d.defRoles[k] = defaultRole(k));
   if (!keys.some(k => d.defRoles[k] === 'part')) {   // no layer named like a part: take the biggest plain group
-    const c = keys.filter(k => d.defRoles[k] === 'show').sort((a, b) => d.layers[b] - d.layers[a])[0];
+    const c = keys.filter(k => d.defRoles[k] === 'show' && !toolLayer(k.split('|')[0])).sort((a, b) => d.layers[b] - d.layers[a])[0];
     if (c) d.defRoles[c] = 'part';
   }
 }
@@ -1001,7 +1061,11 @@ function runCheck() {
   colIssues = []; colMsg = ''; holders = {};
   if (!dxf) return;
   const xf = curXf();
-  if (xf.ok) holders = buildHolders(dxf, xf);
+  if (xf.ok) {
+    const rad = {};
+    programs.forEach(p => p.res.items.forEach(it => { if (it.tool && it.radius != null && rad[it.tool] == null) rad[it.tool] = it.radius; }));
+    holders = buildHolders(dxf, xf, { center: colCfg.mode === 'center', rad: rad });
+  }
   if (!programs.length) return;
   if (!xf.ok) { colMsg = 'Z ve X yönleri birbirine dik olmalı (biri yatay, biri düşey).'; return; }
   const snap = progMetric() ? 0.01 : 0.0005;
@@ -1015,7 +1079,7 @@ function runCheck() {
   const opts = { metric: progMetric(), tol: optTol(), clear: +colCfg.clear || 0, rclear: +colCfg.rclear || 0, hclear: +colCfg.hclear || 0, center: colCfg.mode === 'center' };
   programs.forEach(p => checkMoves(p.res.moves, reg, opts).forEach(i => { i.prog = p.prog; colIssues.push(i); }));
   programs.forEach(p => checkHolders(p.res.moves, holders, reg, opts).forEach(i => { i.prog = p.prog; colIssues.push(i); }));
-  Object.values(holders).forEach(h => { if (h.msg) notes.push(h.msg + ' — tutucu kontrol edilmedi. Katmana programlanan noktada bir POINT koy.'); });
+  Object.values(holders).forEach(h => { if (h.msg) notes.push(h.msg + ' — takım kontrol edilmedi. Uç radyüsünü yay olarak çiz (FILLET) ya da programlanan noktaya bir POINT koy.'); });
   const used = new Set(programs.flatMap(p => p.res.moves.map(m => m.tool)));
   const hs = Object.values(holders).filter(h => h.ok).map(h => 'T' + h.tool);
   if (hs.length) notes.push('Tutucu kontrolü: ' + hs.join(', ') + '.' + ([...used].filter(t => t && !holders[t]).length ? ' Tutucusu çizilmemiş takımlar: ' + [...used].filter(t => t && !holders[t]).sort().map(t => 'T' + t).join(', ') + '.' : ''));
@@ -1144,7 +1208,7 @@ function drawHolder() {
   if (tool != null && z != null) {
     const H = holders[tool];
     const draw = (paths, st, fill) => paths.forEach(p => { h += `<path d="M${p.pts.map(q => { const D = xf.toD(z + q[0], r + q[1]); return f(D[0]) + ' ' + f(-D[1]); }).join('L')}${p.closed ? 'Z' : ''}" stroke="${st}" fill="${p.closed ? fill : 'none'}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`; });
-    if (H && H.ok) { draw(H.body, '#00796b', 'rgba(0,150,136,.18)'); draw(H.ins, '#37474f', 'rgba(96,125,139,.35)'); }
+    if (H && H.ok) { draw(H.main, '#00796b', 'rgba(0,150,136,.18)'); draw(H.ins, '#37474f', 'rgba(96,125,139,.35)'); }
     const D = xf.toD(z, r), w = vw.vb ? vw.vb.w / 90 : 0.05;
     h += `<path d="M${f(D[0] - w)} ${f(-D[1])}L${f(D[0] + w)} ${f(-D[1])}M${f(D[0])} ${f(-D[1] - w)}L${f(D[0])} ${f(-D[1] + w)}" stroke="#00c853" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
   }
@@ -1176,7 +1240,7 @@ function colRender(refit) {
     let t = '<table><tr><th>Katman / renk</th><th class="n">Adet</th><th>Rol</th></tr>';
     Object.keys(dxf.layers).sort().forEach(k => {
       const tl = toolLayer(k.split('|')[0]);
-      if (tl) { const h = holders[tl.tool]; t += `<tr><td>${keyLabel(k)}</td><td class="n">${dxf.layers[k]}</td><td><b style="color:${tl.kind === 'holder' ? '#00796b' : '#455a64'}">${tl.kind === 'holder' ? 'Tutucu' : 'Kesici uç'} T${tl.tool}</b>${h && !h.ref ? ' <span class="warn">— POINT yok!</span>' : ''}</td></tr>`; return; }
+      if (tl) { const h = holders[tl.tool]; t += `<tr><td>${keyLabel(k)}</td><td class="n">${dxf.layers[k]}</td><td><b style="color:${tl.kind === 'insert' ? '#455a64' : '#00796b'}">${{ tool: 'Takım', holder: 'Tutucu', insert: 'Kesici uç' }[tl.kind]} T${tl.tool}</b> <span class="note">${h ? (h.ok ? xesc(h.info) : '<span class="warn">uç radyüsü bulunamadı</span>') : ''}</span></td></tr>`; return; }
       t += `<tr><td>${keyLabel(k)}</td><td class="n">${dxf.layers[k]}</td><td><select data-k="${xesc(k)}" class="role">` +
         Object.keys(ROLE).map(r => `<option value="${r}"${roleOf(k) === r ? ' selected' : ''}>${ROLE[r]}</option>`).join('') + '</select></td></tr>';
     });
