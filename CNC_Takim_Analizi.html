@@ -92,6 +92,11 @@
         <div>
           <h3>Katmanlar — her birine rol ver</h3>
           <div class="scroll" id="layTbl" style="max-height:260px"></div>
+          <div id="wTblBox" style="display:none;margin-top:12px">
+            <h3>Takım gövde genişliği (3D — iç çap kontrolü)</h3>
+            <div id="wTbl"></div>
+            <div class="note">Gövde genişliği = tutucunun/bor barının kesit düzlemine dik (Y) kalınlığı; ucun merkez yüksekliğinde ortalandığı kabul edilir (yuvarlak barda çap). Parça döndüğü için gövdenin köşeleri eksenden √(x² + (genişlik/2)²) uzakta olur; delik içinde duvara bu sürter. <b>Uç bölgesi</b>: ucun radyüs merkezinden bu mesafeye kadar olan kısım (kesici uç) ince sayılır. Boş bırakılan takımda 3D kontrol yapılmaz.</div>
+          </div>
           <div class="note">Aynı katmanda farklı renkte çizilmiş çizgiler ayrı satırda gösterilir (ör. “0 ● kırmızı”). Kırmızı ve adı FIKSTUR/AYNA/PABUC olanlar varsayılan olarak fikstür sayılır.</div>
         </div>
         <div>
@@ -755,14 +760,17 @@ function shapeOf(paths, zone) {
   });
   if (zone) edges = clipCircle(edges, zone.c, zone.R);
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  const vk = new Map();
-  edges.forEach(g => {
+  const verts = [];
+  edges.forEach((g, i) => {
     x0 = Math.min(x0, g[0], g[2]); x1 = Math.max(x1, g[0], g[2]); y0 = Math.min(y0, g[1], g[3]); y1 = Math.max(y1, g[1], g[3]);
-    vk.set(g[0].toFixed(9) + ',' + g[1].toFixed(9), [g[0], g[1]]); vk.set(g[2].toFixed(9) + ',' + g[3].toFixed(9), [g[2], g[3]]);
+    const pv = edges[i - 1];
+    if (!pv || pv[2] !== g[0] || pv[3] !== g[1]) verts.push([g[0], g[1]]);   // start of a chain
+    verts.push([g[2], g[3]]);
   });
   const inPoly = (q, x, y) => { let c = false; for (let i = 0, j = q.length - 1; i < q.length; j = i++) { if ((q[i][1] > y) !== (q[j][1] > y) && x < q[j][0] + (y - q[j][1]) * (q[i][0] - q[j][0]) / (q[i][1] - q[j][1])) c = !c; } return c; };
   const inside = (x, y) => polys.some(q => inPoly(q, x, y));   // insert drawn over holder: inside either
-  return { edges, verts: [...vk.values()], polys, inside, zone: zone || null, bbox: [x0, y0, x1, y1], empty: !edges.length };
+  const ebox = edges.map(g => [Math.min(g[0], g[2]), Math.min(g[1], g[3]), Math.max(g[0], g[2]), Math.max(g[1], g[3])]);
+  return { edges, ebox, verts, polys, inside, zone: zone || null, bbox: [x0, y0, x1, y1], empty: !edges.length };
 }
 // Does shape (tool-local coords), translated from a to b, come within e of a region segment?
 // Exact for straight moves: the swept area's outline lies on the edges at a and at b and on the traces of the vertices;
@@ -776,17 +784,24 @@ function sweepHit(sh, reg, a, b, e) {
   const tOf = (px, py, sx, sy) => vl > 0 ? Math.min(1, Math.hypot(px - sx, py - sy) / vl) : 0;
   const z = sh.zone;
   let hit = null;
+  const eb = sh.ebox, mx0 = Math.min(0, vx), mx1 = Math.max(0, vx), my0 = Math.min(0, vy), my1 = Math.max(0, vy);
   reg.near(bx0, by0, bx1, by1, s => {
     if (hit) return;
+    // region segment box, in tool-local coords relative to a (cheap rejection before exact distances)
+    const sx0 = Math.min(s[0], s[2]) - a[0] - e, sx1 = Math.max(s[0], s[2]) - a[0] + e, sy0 = Math.min(s[1], s[3]) - a[1] - e, sy1 = Math.max(s[1], s[3]) - a[1] + e;
     for (let k = 0; k < 2 && !hit; k++) {
-      const px = k ? b[0] : a[0], py = k ? b[1] : a[1];
+      const px = k ? b[0] : a[0], py = k ? b[1] : a[1], ox = k ? vx : 0, oy = k ? vy : 0;
       for (let j = 0; j < sh.edges.length; j++) {
+        const q = eb[j];
+        if (q[2] + ox < sx0 || q[0] + ox > sx1 || q[3] + oy < sy0 || q[1] + oy > sy1) continue;
         const g = sh.edges[j], d = segSegDist(g[0] + px, g[1] + py, g[2] + px, g[3] + py, s[0], s[1], s[2], s[3]);
         if (d[0] < e) { hit = { z: d[1], r: d[2], t: k, d: d[0] }; break; }
       }
     }
     if (!hit && vl > 0) for (let j = 0; j < sh.verts.length; j++) {
-      const v = sh.verts[j], d = segSegDist(v[0] + a[0], v[1] + a[1], v[0] + b[0], v[1] + b[1], s[0], s[1], s[2], s[3]);
+      const v = sh.verts[j];
+      if (v[0] + mx1 < sx0 || v[0] + mx0 > sx1 || v[1] + my1 < sy0 || v[1] + my0 > sy1) continue;
+      const d = segSegDist(v[0] + a[0], v[1] + a[1], v[0] + b[0], v[1] + b[1], s[0], s[1], s[2], s[3]);
       if (d[0] < e) { hit = { z: d[1], r: d[2], t: tOf(d[1], d[2], v[0] + a[0], v[1] + a[1]), d: d[0] }; break; }
     }
     if (!hit) for (let k = 0; k < 2 && !hit; k++) {
@@ -796,8 +811,12 @@ function sweepHit(sh, reg, a, b, e) {
         if (segPtDist(n0[0], n0[1], n1[0], n1[1], px, py)[0] <= z.R) continue;
       }
       const lx = px - a[0], ly = py - a[1];
+      const tx0 = Math.min(lx, lx - vx), tx1 = Math.max(lx, lx - vx), ty0 = Math.min(ly, ly - vy), ty1 = Math.max(ly, ly - vy);
+      if (tx1 < bb[0] || tx0 > bb[2] || ty1 < bb[1] || ty0 > bb[3]) continue;   // its trace never meets the tool's box
       if (sh.inside(lx, ly)) { hit = { z: px, r: py, t: 0, d: null }; break; }
       if (vl > 0) for (let j = 0; j < sh.edges.length; j++) {
+        const q = eb[j];
+        if (q[2] < tx0 || q[0] > tx1 || q[3] < ty0 || q[1] > ty1) continue;
         const g = sh.edges[j], d = segSegDist(lx, ly, lx - vx, ly - vy, g[0], g[1], g[2], g[3]);
         if (d[0] < 1e-12) { hit = { z: px, r: py, t: tOf(d[1], d[2], lx, ly), d: null }; break; }
       }
@@ -810,27 +829,95 @@ function sweepHit(sh, reg, a, b, e) {
   if (hit) { hit.tz = a[0] + vx * hit.t; hit.tr = a[1] + vy * hit.t; }
   return hit;
 }
+// ---- 3D: tool body thickness in Y (across the section plane) ----
+// The spindle turns the part, so only the distance of a tool point from the axis matters: a point at section
+// radius x and depth y sits at sqrt(x^2 + y^2). With body half-width h, the tool covers radii |x| .. sqrt(x^2 + h^2).
+// This "band" is what rubs the bore in ID work. Points within `li` of the nose centre (the insert) use h = 0.
+function subdivPaths(paths, L) {
+  return paths.map(p => {
+    const out = [];
+    for (let i = 0; i + 1 < p.pts.length; i++) {
+      const a = p.pts[i], b = p.pts[i + 1], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / L));
+      for (let k = 0; k < n; k++) out.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n, k === 0]);
+    }
+    const e = p.pts[p.pts.length - 1]; out.push([e[0], e[1], true]);
+    return { closed: p.closed, pts: out };
+  });
+}
+// band outline (tool-local coords) for the programmed point at radius rref
+function bandPaths(sub, rref, h, li, noseC) {
+  const res = [];
+  sub.forEach(p => {
+    const A = [], B = [];
+    p.pts.forEach(q => {
+      const x = rref + q[1], hh = noseC && Math.hypot(q[0] - noseC[0], q[1] - noseC[1]) <= li ? 0 : h;
+      A.push([q[0], Math.abs(x) - rref]); B.push([q[0], Math.sqrt(x * x + hh * hh) - rref]);
+      if (q[2]) res.push({ closed: false, pts: [A[A.length - 1], B[B.length - 1]] });   // radial connector at real vertices
+    });
+    res.push({ closed: p.closed, pts: A, kind: 'A' }, { closed: p.closed, pts: B, kind: 'B' });
+  });
+  return res;
+}
 // Sweep each tool's shape along its moves; first contact per move and test.
 // Against the finished part the nose zone (1.5 x nose radius around the nose centre) is cut away from the shape: contact there is cutting.
+// opts.widths: {tool: {h: half body width, li: insert zone length}}
 function checkHolders(moves, holders, regions, opts) {
   const out = [];
   const atol = opts.metric ? 0.01 : 0.0004;
+  const btol = Math.max(opts.tol, opts.metric ? 0.1 : 0.004);
   const shapes = {};
   Object.values(holders).forEach(h => {
     if (!h.ok) return;
     const zone = h.noseOff ? { c: h.noseOff, R: 1.5 * h.noseR + opts.tol } : null;
-    shapes[h.tool] = { main: shapeOf(h.main), mainZ: shapeOf(h.main, zone), ins: shapeOf(h.ins), insZ: zone ? shapeOf(h.ins, zone) : null };
+    const w = (opts.widths || {})[h.tool];
+    const S = shapes[h.tool] = { main: shapeOf(h.main), mainZ: shapeOf(h.main, zone), ins: shapeOf(h.ins), insZ: zone ? shapeOf(h.ins, zone) : null, zone: zone };
+    if (w && w.h > 0) {
+      S.h = w.h; S.li = w.li; S.noseC = h.noseOff;
+      S.sub = subdivPaths(h.main, opts.metric ? 5 : 0.2);
+      let lo = Infinity, hi = -Infinity; h.main.forEach(p => p.pts.forEach(q => { lo = Math.min(lo, q[1]); hi = Math.max(hi, q[1]); }));
+      S.drLo = lo; S.drHi = hi;
+    }
   });
   moves.forEach(m => {
     const S = shapes[m.tool]; if (!S) return;
     const pts = movePts(m, atol), it = m.item || {};
-    const tests = [[S.mainZ, regions.part, opts.hclear, 'Takım/tutucu parçaya çarpıyor'], [S.main, regions.fix, Math.max(opts.hclear, opts.clear), 'Takım/tutucu fikstüre çarpıyor'],
+    const push = (h, thr, text) => out.push({ sev: 'crash', kind: 'holder', text: text, z: h.z, x: 2 * h.r, tz: h.tz, tr: h.tr, pen: h.d == null ? null : thr - h.d, move: m, item: it.item || '-', tool: m.tool || '?', line: m.line });
+    const tests = [[S.mainZ, regions.part, opts.hclear, 'Takım/tutucu parçaya çarpıyor', true], [S.main, regions.fix, Math.max(opts.hclear, opts.clear), 'Takım/tutucu fikstüre çarpıyor', false],
                    [S.insZ, regions.part, opts.hclear, 'Kesici uç parçaya sürtüyor'], [S.ins, regions.fix, opts.clear, 'Kesici uç fikstüre çarpıyor']];
-    tests.forEach(([sh, reg, thr, text]) => {
+    tests.forEach(([sh, reg, thr, text, band]) => {
       if (!sh || sh.empty || !reg || reg.empty) return;
       for (let i = 0; i + 1 < pts.length; i++) {
         const h = sweepHit(sh, reg, pts[i], pts[i + 1], thr + 1e-9);
-        if (h) { out.push({ sev: 'crash', kind: 'holder', text: text, z: h.z, x: 2 * h.r, tz: h.tz, tr: h.tr, pen: h.d == null ? null : thr - h.d, move: m, item: it.item || '-', tool: m.tool || '?', line: m.line }); return; }
+        if (h) { push(h, thr, text); return; }
+      }
+      if (band === undefined || !S.h) return;
+      // 3D band: the shape changes with radius, so split radial travel; the smaller-radius end is the conservative shape
+      const rb = reg.bbox, e = thr + 1e-9, zb = sh.bbox, big = Math.max(Math.abs(S.drLo), Math.abs(S.drHi));
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i], b = pts[i + 1];
+        // whole band of this piece in a box: Z from the shape, radius from 0 .. sqrt((r + reach)^2 + h^2)
+        const bz0 = Math.min(a[0], b[0]) + zb[0] - e, bz1 = Math.max(a[0], b[0]) + zb[2] + e;
+        const rLo = Math.max(0, Math.min(a[1], b[1]) - big) - e, rHi = Math.hypot(Math.max(a[1], b[1]) + big, S.h) + e;
+        if (bz1 < rb[0] || bz0 > rb[2] || rHi < rb[1] || rLo > rb[3]) continue;
+        let any = false; reg.near(bz0, rLo, bz1, rHi, () => { any = true; });
+        if (!any) continue;
+        const rmin = Math.min(a[1], b[1]), lo = rmin + S.drLo, hi = rmin + S.drHi;
+        const xmin = lo <= 0 && hi >= 0 ? 1e-6 : Math.max(1e-6, Math.min(Math.abs(lo), Math.abs(hi)));
+        const slope = Math.min(1, S.h * S.h / (2 * xmin * xmin));
+        const k = Math.min(60, Math.max(1, Math.ceil(Math.abs(b[1] - a[1]) * slope / btol)));
+        for (let j = 0; j < k; j++) {
+          const p0 = [a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k], p1 = [a[0] + (b[0] - a[0]) * (j + 1) / k, a[1] + (b[1] - a[1]) * (j + 1) / k];
+          if (k > 1) {   // cheap box test of this sub-piece's band before building it
+            const q0 = Math.min(p0[1], p1[1]), q1 = Math.max(p0[1], p1[1]);
+            const lo2 = q0 + S.drLo, hi2 = q1 + S.drHi;
+            const rl = (lo2 <= 0 && hi2 >= 0 ? 0 : Math.min(Math.abs(lo2), Math.abs(hi2))) - e, rh = Math.hypot(Math.max(Math.abs(lo2), Math.abs(hi2)), S.h) + e;
+            let any2 = false; reg.near(Math.min(p0[0], p1[0]) + zb[0] - e, rl, Math.max(p0[0], p1[0]) + zb[2] + e, rh, () => { any2 = true; });
+            if (!any2) continue;
+          }
+          const sh3 = shapeOf(bandPaths(S.sub, Math.min(p0[1], p1[1]), S.h, S.li, S.noseC), band ? S.zone : null);
+          const h = sweepHit(sh3, reg, p0, p1, thr + 1e-9);
+          if (h) { push(h, thr, text.replace('Takım/tutucu', 'Takım gövdesi (Y genişliği, 3D)')); return; }
+        }
       }
     });
   });
@@ -1054,8 +1141,9 @@ const LS = 'cncAnaliz.col.v1';
 let dxf = null;          // {name, paths, layers, insunits}
 let colIssues = [];      // last check result (with prog)
 let colMsg = '';
-let colFit = null;     // % of cutting points lying on the part outline
-const colCfg = Object.assign({ ox: 0, oy: 0, zDir: 'R', xDir: 'U', unit: 'auto', mode: 'tip', tol: '', clear: '0', rclear: '0', hclear: '0', roles: {} },
+let colFit = null;
+let colBlocked = false;  // colMsg explains why no check could run     // % of cutting points lying on the part outline
+const colCfg = Object.assign({ ox: 0, oy: 0, zDir: 'R', xDir: 'U', unit: 'auto', mode: 'tip', tol: '', clear: '0', rclear: '0', hclear: '0', roles: {}, widths: {} },
   (function () { try { return JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) { return {}; } })());
 function saveCfg() { try { localStorage.setItem(LS, JSON.stringify(colCfg)); } catch (e) { } }
 
@@ -1095,6 +1183,14 @@ function dxfScale() {
 function curXf() {
   return makeXf({ ox: +colCfg.ox || 0, oy: +colCfg.oy || 0, zDir: colCfg.zDir, xDir: colCfg.xDir, scale: dxfScale() });
 }
+function toolWidths() {
+  const out = {}, m = progMetric();
+  Object.keys(colCfg.widths || {}).forEach(t => {
+    const w = colCfg.widths[t]; const W = parseFloat(w.w);
+    if (W > 0) out[t] = { h: W / 2, li: w.li !== '' && !isNaN(parseFloat(w.li)) ? parseFloat(w.li) : (m ? 12 : 0.5) };
+  });
+  return out;
+}
 function optTol() { const m = progMetric(); return colCfg.tol !== '' && !isNaN(+colCfg.tol) ? +colCfg.tol : (m ? 0.01 : 0.0005); }
 
 function loadDxf(name, text) {
@@ -1105,7 +1201,7 @@ function loadDxf(name, text) {
 }
 
 function runCheck() {
-  colIssues = []; colMsg = ''; holders = {};
+  colIssues = []; colMsg = ''; holders = {}; colBlocked = false;
   if (!dxf) return;
   const xf = curXf();
   if (xf.ok) {
@@ -1114,16 +1210,16 @@ function runCheck() {
     holders = buildHolders(dxf, xf, { center: colCfg.mode === 'center', rad: rad });
   }
   if (!programs.length) return;
-  if (!xf.ok) { colMsg = 'Z ve X yönleri birbirine dik olmalı (biri yatay, biri düşey).'; return; }
+  if (!xf.ok) { colMsg = 'Z ve X yönleri birbirine dik olmalı (biri yatay, biri düşey).'; colBlocked = true; return; }
   const snap = progMetric() ? 0.01 : 0.0005;
   const byRole = { part: [], fix: [], stock: [] };
   dxf.paths.forEach(p => { const r = roleOf(p.key); if (byRole[r]) byRole[r].push({ closed: p.closed, pts: p.pts.map(q => xf.toP(q[0], q[1])) }); });
-  if (!byRole.part.length && !byRole.fix.length) { colMsg = 'Kontrol için en az bir katmanı “Parça” ya da “Fikstür / ayna” olarak seç.'; return; }
+  if (!byRole.part.length && !byRole.fix.length) { colMsg = 'Kontrol için en az bir katmanı “Parça” ya da “Fikstür / ayna” olarak seç.'; colBlocked = true; return; }
   const reg = { part: buildRegion(byRole.part, snap), fix: buildRegion(byRole.fix, snap), stock: buildRegion(byRole.stock, snap) };
   const notes = [];
   if (byRole.part.length && !reg.part.loops) notes.push('Parça profili kapalı bir şekil oluşturmuyor: fazla kesme kontrolü yapılamadı, sadece G00 çarpması kontrol edildi. Profilin uçlarının birleştiğinden emin ol (JOIN / PEDIT).');
   else if (reg.part.unclosed) notes.push(`Parça katmanında kapanmayan ${reg.part.unclosed} çizgi zinciri var (kontrolde sadece çizgi olarak kullanıldı).`);
-  const opts = { metric: progMetric(), tol: optTol(), clear: +colCfg.clear || 0, rclear: +colCfg.rclear || 0, hclear: +colCfg.hclear || 0, center: colCfg.mode === 'center' };
+  const opts = { metric: progMetric(), tol: optTol(), clear: +colCfg.clear || 0, rclear: +colCfg.rclear || 0, hclear: +colCfg.hclear || 0, center: colCfg.mode === 'center', widths: toolWidths() };
   programs.forEach(p => checkMoves(p.res.moves, reg, opts).forEach(i => { i.prog = p.prog; colIssues.push(i); }));
   programs.forEach(p => checkHolders(p.res.moves, holders, reg, opts).forEach(i => { i.prog = p.prog; colIssues.push(i); }));
   Object.values(holders).forEach(h => { if (h.msg) notes.push(h.msg + ' — takım kontrol edilmedi. Uç radyüsünü yay olarak çiz (FILLET) ya da programlanan noktaya bir POINT koy.'); });
@@ -1255,7 +1351,14 @@ function drawHolder() {
   if (tool != null && z != null) {
     const H = holders[tool];
     const draw = (paths, st, fill) => paths.forEach(p => { h += `<path d="M${p.pts.map(q => { const D = xf.toD(z + q[0], r + q[1]); return f(D[0]) + ' ' + f(-D[1]); }).join('L')}${p.closed ? 'Z' : ''}" stroke="${st}" fill="${p.closed ? fill : 'none'}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`; });
-    if (H && H.ok) { draw(H.main, '#00796b', 'rgba(0,150,136,.18)'); draw(H.ins, '#37474f', 'rgba(96,125,139,.35)'); }
+    if (H && H.ok) {
+      const W = toolWidths()[tool];
+      if (W) {   // revolved shadow of the body thickness (outer outline only)
+        const band = bandPaths(subdivPaths(H.main, progMetric() ? 5 : 0.2), r, W.h, W.li, H.noseOff).filter(p => p.kind === 'B');
+        band.forEach(p => { h += `<path d="M${p.pts.map(q => { const D = xf.toD(z + q[0], r + q[1]); return f(D[0]) + ' ' + f(-D[1]); }).join('L')}${p.closed ? 'Z' : ''}" stroke="#00796b" stroke-dasharray="5 3" fill="rgba(0,150,136,.07)" stroke-width="1.3" vector-effect="non-scaling-stroke"/>`; });
+      }
+      draw(H.main, '#00796b', 'rgba(0,150,136,.18)'); draw(H.ins, '#37474f', 'rgba(96,125,139,.35)');
+    }
     const D = xf.toD(z, r), w = vw.vb ? vw.vb.w / 90 : 0.05;
     h += `<path d="M${f(D[0] - w)} ${f(-D[1])}L${f(D[0] + w)} ${f(-D[1])}M${f(D[0])} ${f(-D[1] - w)}L${f(D[0])} ${f(-D[1] + w)}" stroke="#00c853" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
   }
@@ -1274,6 +1377,21 @@ function selIssue(n, zoom) {
   if (!zoom) { const tr = document.querySelector(`#tCol tr[data-n="${n}"]`); if (tr) tr.scrollIntoView({ block: 'nearest' }); }
 }
 
+function renderWidths() {
+  const ts = Object.values(holders).filter(h => h.ok).map(h => h.tool).sort();
+  $('wTblBox').style.display = ts.length ? '' : 'none';
+  if (!ts.length) return;
+  const u = progMetric() ? 'mm' : 'inch', liDef = progMetric() ? 12 : 0.5;
+  let t = `<table><tr><th>Takım</th><th>Gövde genişliği Y (${u})</th><th>Uç bölgesi (${u})</th></tr>`;
+  ts.forEach(tl => { const w = (colCfg.widths || {})[tl] || {}; t += `<tr><td><b>T${tl}</b></td><td><input class="wIn" data-t="${tl}" data-k="w" type="number" step="any" min="0" value="${xesc(w.w || '')}" placeholder="yok" style="width:90px"></td><td><input class="wIn" data-t="${tl}" data-k="li" type="number" step="any" min="0" value="${xesc(w.li || '')}" placeholder="${liDef}" style="width:90px"></td></tr>`; });
+  $('wTbl').innerHTML = t + '</table>';
+  document.querySelectorAll('input.wIn').forEach(el => el.onchange = () => {
+    colCfg.widths = colCfg.widths || {};
+    const o = colCfg.widths[el.dataset.t] = colCfg.widths[el.dataset.t] || { w: '', li: '' };
+    if (o[el.dataset.k] === el.value) return;
+    o[el.dataset.k] = el.value; saveCfg(); colRender();
+  });
+}
 function colRender(refit) {
   const box = $('colBody');
   if (!dxf) {
@@ -1302,6 +1420,7 @@ function colRender(refit) {
   $('bDxfOut').disabled = !programs.length;
   $('tolHint').textContent = '(boş = ' + (progMetric() ? '0.01 mm' : '0.0005 inch') + ')';
   runCheck();
+  renderWidths();
   vw.sel = null;
   if (refit) vw.vb = null;
   box.style.display = (dxf || programs.length) ? '' : 'none';
@@ -1311,7 +1430,7 @@ function colRender(refit) {
   let h;
   if (!dxf) h = '<span class="empty">Çarpma kontrolü için çizim (DXF) yükle. Takım yolu yukarıda yine de görünür ve DXF olarak indirilebilir.</span>';
   else if (!programs.length) h = '<span class="empty">Çizim yüklendi; kontrol için CNC programını da yükle.</span>';
-  else if (colMsg && !colIssues.length && !/kapal/.test(colMsg)) h = `<span class="warn">${xesc(colMsg)}</span>`;
+  else if (colBlocked) h = `<span class="warn">${xesc(colMsg)}</span>`;
   else {
     const nc = colIssues.filter(i => i.sev === 'crash').length, nw = colIssues.length - nc;
     const bad = colFit != null && colFit < 10;
