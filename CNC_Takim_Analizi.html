@@ -599,6 +599,7 @@ function buildRegion(pathsP, snap) {
   segs.forEach(function (s) { x0 = Math.min(x0, s[0], s[2]); x1 = Math.max(x1, s[0], s[2]); y0 = Math.min(y0, s[1], s[3]); y1 = Math.max(y1, s[1], s[3]); });
   const N = 96, cw = Math.max((x1 - x0) / N, 1e-6), ch = Math.max((y1 - y0) / N, 1e-6);
   const grid = new Map();
+  const mark = new Uint32Array(segs.length); let stamp = 0;
   segs.forEach(function (s, idx) {
     const i0 = Math.floor((Math.min(s[0], s[2]) - x0) / cw), i1 = Math.floor((Math.max(s[0], s[2]) - x0) / cw);
     const j0 = Math.floor((Math.min(s[1], s[3]) - y0) / ch), j1 = Math.floor((Math.max(s[1], s[3]) - y0) / ch);
@@ -632,19 +633,24 @@ function buildRegion(pathsP, snap) {
       const i0 = Math.max(0, Math.floor((ax - x0) / cw)), i1 = Math.min(N, Math.floor((bx - x0) / cw));
       const j0 = Math.max(0, Math.floor((ay - y0) / ch)), j1 = Math.min(N, Math.floor((by - y0) / ch));
       if (i0 > i1 || j0 > j1) return;
-      const seen = new Set();
+      stamp++;
       for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
         const a = grid.get(i * 100003 + j); if (!a) continue;
-        for (let q = 0; q < a.length; q++) { if (seen.has(a[q])) continue; seen.add(a[q]); fn(segs[a[q]]); }
+        for (let q = 0; q < a.length; q++) { const k = a[q]; if (mark[k] === stamp) continue; mark[k] = stamp; fn(segs[k]); }
       }
     },
-    // unsigned distance to nearest segment (search radius grows)
-    dist: function (x, y) {
-      let best = Infinity, r = Math.max(cw, ch);
-      const span = Math.max(x1 - x0, y1 - y0) + Math.abs(x - (x0 + x1) / 2) + Math.abs(y - (y0 + y1) / 2) + r;
-      for (; ; r *= 2) {
+    // unsigned distance to nearest segment; with maxR, gives up (Infinity) beyond maxR - keep it small, it is the costly call
+    dist: function (x, y, maxR) {
+      if (!segs.length) return Infinity;
+      const lim = maxR == null ? Infinity : maxR;
+      const bx = Math.max(x0 - x, 0, x - x1), by = Math.max(y0 - y, 0, y - y1);
+      if (Math.hypot(bx, by) > lim) return Infinity;
+      let best = Infinity, r = Math.min(Math.max(cw, ch), lim);
+      const span = Math.max(x1 - x0, y1 - y0) + Math.hypot(bx, by) + r;
+      for (; ; r = Math.min(r * 2, lim)) {
         this.near(x - r, y - r, x + r, y + r, function (s) { const d = segPtDist(s[0], s[1], s[2], s[3], x, y)[0]; if (d < best) best = d; });
-        if (best <= r || r > span) return best;
+        if (best <= r) return best;
+        if (r >= lim || r > span) return best <= lim ? best : Infinity;
       }
     }
   };
@@ -724,73 +730,108 @@ function buildHolders(d, xf, opts) {
   });
   return H;
 }
-function shapeOf(paths) {
-  const edges = [], polys = [];
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+// remove the parts of edges inside a circle (nose zone)
+function clipCircle(edges, c, R) {
+  if (!c || !(R > 0)) return edges;
+  const out = [];
+  edges.forEach(g => {
+    const dx = g[2] - g[0], dy = g[3] - g[1], fx = g[0] - c[0], fy = g[1] - c[1];
+    const A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - R * R, disc = B * B - 4 * A * C;
+    if (A < 1e-18 || disc <= 0) { out.push(g); return; }
+    const sq = Math.sqrt(disc), t1 = (-B - sq) / (2 * A), t2 = (-B + sq) / (2 * A);
+    if (t1 > 0) { const t = Math.min(t1, 1); out.push([g[0], g[1], g[0] + dx * t, g[1] + dy * t]); }
+    if (t2 < 1) { const t = Math.max(t2, 0); out.push([g[0] + dx * t, g[1] + dy * t, g[2], g[3]]); }
+  });
+  return out.filter(g => Math.hypot(g[2] - g[0], g[3] - g[1]) > 1e-12);
+}
+function shapeOf(paths, zone) {
+  let edges = [];
+  const polys = [];
   paths.forEach(p => {
     const q = p.pts;
     for (let i = 0; i + 1 < q.length; i++) edges.push([q[i][0], q[i][1], q[i + 1][0], q[i + 1][1]]);
-    q.forEach(v => { x0 = Math.min(x0, v[0]); x1 = Math.max(x1, v[0]); y0 = Math.min(y0, v[1]); y1 = Math.max(y1, v[1]); });
     const a = q[0], b = q[q.length - 1];
     if (p.closed || Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9) polys.push(q);
   });
+  if (zone) edges = clipCircle(edges, zone.c, zone.R);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const vk = new Map();
+  edges.forEach(g => {
+    x0 = Math.min(x0, g[0], g[2]); x1 = Math.max(x1, g[0], g[2]); y0 = Math.min(y0, g[1], g[3]); y1 = Math.max(y1, g[1], g[3]);
+    vk.set(g[0].toFixed(9) + ',' + g[1].toFixed(9), [g[0], g[1]]); vk.set(g[2].toFixed(9) + ',' + g[3].toFixed(9), [g[2], g[3]]);
+  });
   const inPoly = (q, x, y) => { let c = false; for (let i = 0, j = q.length - 1; i < q.length; j = i++) { if ((q[i][1] > y) !== (q[j][1] > y) && x < q[j][0] + (y - q[j][1]) * (q[i][0] - q[j][0]) / (q[i][1] - q[j][1])) c = !c; } return c; };
   const inside = (x, y) => polys.some(q => inPoly(q, x, y));   // insert drawn over holder: inside either
-  return { edges, polys, inside, bbox: [x0, y0, x1, y1], empty: !edges.length };
+  return { edges, verts: [...vk.values()], polys, inside, zone: zone || null, bbox: [x0, y0, x1, y1], empty: !edges.length };
 }
-// sweep each tool's shape along its moves; report first contact per move and region.
-// Against the finished part, contacts inside the nose zone (1.5 x nose radius around the nose centre) are cutting, not collisions.
+// Does shape (tool-local coords), translated from a to b, come within e of a region segment?
+// Exact for straight moves: the swept area's outline lies on the edges at a and at b and on the traces of the vertices;
+// a region point fully inside the swept area is caught by tracing it backwards through the shape.
+function sweepHit(sh, reg, a, b, e) {
+  const vx = b[0] - a[0], vy = b[1] - a[1], vl = Math.hypot(vx, vy);
+  const bb = sh.bbox;
+  const bx0 = bb[0] + Math.min(a[0], b[0]) - e, by0 = bb[1] + Math.min(a[1], b[1]) - e, bx1 = bb[2] + Math.max(a[0], b[0]) + e, by1 = bb[3] + Math.max(a[1], b[1]) + e;
+  const rb = reg.bbox;
+  if (bx1 < rb[0] || bx0 > rb[2] || by1 < rb[1] || by0 > rb[3]) return null;
+  const tOf = (px, py, sx, sy) => vl > 0 ? Math.min(1, Math.hypot(px - sx, py - sy) / vl) : 0;
+  const z = sh.zone;
+  let hit = null;
+  reg.near(bx0, by0, bx1, by1, s => {
+    if (hit) return;
+    for (let k = 0; k < 2 && !hit; k++) {
+      const px = k ? b[0] : a[0], py = k ? b[1] : a[1];
+      for (let j = 0; j < sh.edges.length; j++) {
+        const g = sh.edges[j], d = segSegDist(g[0] + px, g[1] + py, g[2] + px, g[3] + py, s[0], s[1], s[2], s[3]);
+        if (d[0] < e) { hit = { z: d[1], r: d[2], t: k, d: d[0] }; break; }
+      }
+    }
+    if (!hit && vl > 0) for (let j = 0; j < sh.verts.length; j++) {
+      const v = sh.verts[j], d = segSegDist(v[0] + a[0], v[1] + a[1], v[0] + b[0], v[1] + b[1], s[0], s[1], s[2], s[3]);
+      if (d[0] < e) { hit = { z: d[1], r: d[2], t: tOf(d[1], d[2], v[0] + a[0], v[1] + a[1]), d: d[0] }; break; }
+    }
+    if (!hit) for (let k = 0; k < 2 && !hit; k++) {
+      const px = k ? s[2] : s[0], py = k ? s[3] : s[1];
+      if (z) {   // inside the swept nose zone: that is cutting
+        const n0 = [a[0] + z.c[0], a[1] + z.c[1]], n1 = [b[0] + z.c[0], b[1] + z.c[1]];
+        if (segPtDist(n0[0], n0[1], n1[0], n1[1], px, py)[0] <= z.R) continue;
+      }
+      const lx = px - a[0], ly = py - a[1];
+      if (sh.inside(lx, ly)) { hit = { z: px, r: py, t: 0, d: null }; break; }
+      if (vl > 0) for (let j = 0; j < sh.edges.length; j++) {
+        const g = sh.edges[j], d = segSegDist(lx, ly, lx - vx, ly - vy, g[0], g[1], g[2], g[3]);
+        if (d[0] < 1e-12) { hit = { z: px, r: py, t: tOf(d[1], d[2], lx, ly), d: null }; break; }
+      }
+    }
+  });
+  if (!hit && sh.verts.length) {   // tool buried in the region with nothing crossing
+    const v = sh.verts.find(q => !z || Math.hypot(q[0] - z.c[0], q[1] - z.c[1]) > z.R + 1e-9);
+    if (v && reg.inside(v[0] + a[0], v[1] + a[1])) hit = { z: v[0] + a[0], r: v[1] + a[1], t: 0, d: null };
+  }
+  if (hit) { hit.tz = a[0] + vx * hit.t; hit.tr = a[1] + vy * hit.t; }
+  return hit;
+}
+// Sweep each tool's shape along its moves; first contact per move and test.
+// Against the finished part the nose zone (1.5 x nose radius around the nose centre) is cut away from the shape: contact there is cutting.
 function checkHolders(moves, holders, regions, opts) {
   const out = [];
-  const step = opts.metric ? 0.1 : 0.004, atol = opts.metric ? 0.0005 : 0.00002;
+  const atol = opts.metric ? 0.01 : 0.0004;
   const shapes = {};
-  Object.values(holders).forEach(h => { if (h.ok) shapes[h.tool] = { main: shapeOf(h.main), ins: shapeOf(h.ins), h: h }; });
+  Object.values(holders).forEach(h => {
+    if (!h.ok) return;
+    const zone = h.noseOff ? { c: h.noseOff, R: 1.5 * h.noseR + opts.tol } : null;
+    shapes[h.tool] = { main: shapeOf(h.main), mainZ: shapeOf(h.main, zone), ins: shapeOf(h.ins), insZ: zone ? shapeOf(h.ins, zone) : null };
+  });
   moves.forEach(m => {
     const S = shapes[m.tool]; if (!S) return;
-    const pts = movePts(m, atol);
-    const pos = [];
-    for (let i = 0; i + 1 < pts.length; i++) {
-      const a = pts[i], b = pts[i + 1], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
-      for (let k = (i === 0 ? 0 : 1); k <= n; k++) pos.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
-    }
-    const it = m.item || {}, h = S.h;
-    const zoneR = h.noseOff ? 1.5 * h.noseR + opts.tol : -1;
-    const tests = [[S.main, regions.part, opts.hclear, true, 'Takım/tutucu parçaya çarpıyor'], [S.main, regions.fix, Math.max(opts.hclear, opts.clear), false, 'Takım/tutucu fikstüre çarpıyor'],
-                   [S.ins, regions.part, opts.hclear, true, 'Kesici uç parçaya sürtüyor'], [S.ins, regions.fix, opts.clear, false, 'Kesici uç fikstüre çarpıyor']];
-    tests.forEach(([sh, reg, thr, nose, text]) => {
-      if (!reg || reg.empty || sh.empty) return;
-      if (nose && zoneR < 0 && sh === S.ins) return;   // insert vs part only makes sense with a known nose
-      const rb = reg.bbox, e = thr + 1e-9;
-      let hit = null;
-      for (let k = 0; k < pos.length && !hit; k++) {
-        const pz = pos[k][0], pr = pos[k][1];
-        const nz = h.noseOff ? pz + h.noseOff[0] : 0, nr = h.noseOff ? pr + h.noseOff[1] : 0;
-        const inZone = (z, r) => nose && zoneR > 0 && Math.hypot(z - nz, r - nr) <= zoneR;
-        const bx0 = sh.bbox[0] + pz - e, by0 = sh.bbox[1] + pr - e, bx1 = sh.bbox[2] + pz + e, by1 = sh.bbox[3] + pr + e;
-        if (bx1 < rb[0] || bx0 > rb[2] || by1 < rb[1] || by0 > rb[3]) continue;
-        reg.near(bx0, by0, bx1, by1, s => {
-          if (hit) return;
-          for (let j = 0; j < sh.edges.length; j++) {
-            const g = sh.edges[j];
-            const ax = g[0] + pz, ay = g[1] + pr, bx = g[2] + pz, by = g[3] + pr;
-            const d = segSegDist(ax, ay, bx, by, s[0], s[1], s[2], s[3]);
-            if (d[0] >= e) continue;
-            if (inZone(d[1], d[2])) {
-              // contact at the nose; the rest of this edge may still touch further away: test its far end portions
-              const far = [[ax, ay], [bx, by]].filter(v => !inZone(v[0], v[1]));
-              const f2 = far.map(v => segPtDist(s[0], s[1], s[2], s[3], v[0], v[1])).find(q => q[0] < e);
-              if (!f2) continue;
-            }
-            hit = { z: d[1], r: d[2], tz: pz, tr: pr, pen: thr - d[0] }; return;
-          }
-          [[s[0], s[1]], [s[2], s[3]]].forEach(v => { if (!hit && !inZone(v[0], v[1]) && sh.inside(v[0] - pz, v[1] - pr)) hit = { z: v[0], r: v[1], tz: pz, tr: pr, pen: null }; });
-        });
-        if (!hit && sh.edges.length) {
-          const v = sh.edges.find(g => !inZone(g[0] + pz, g[1] + pr));
-          if (v && reg.inside(v[0] + pz, v[1] + pr)) hit = { z: v[0] + pz, r: v[1] + pr, tz: pz, tr: pr, pen: null };
-        }
+    const pts = movePts(m, atol), it = m.item || {};
+    const tests = [[S.mainZ, regions.part, opts.hclear, 'Takım/tutucu parçaya çarpıyor'], [S.main, regions.fix, Math.max(opts.hclear, opts.clear), 'Takım/tutucu fikstüre çarpıyor'],
+                   [S.insZ, regions.part, opts.hclear, 'Kesici uç parçaya sürtüyor'], [S.ins, regions.fix, opts.clear, 'Kesici uç fikstüre çarpıyor']];
+    tests.forEach(([sh, reg, thr, text]) => {
+      if (!sh || sh.empty || !reg || reg.empty) return;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const h = sweepHit(sh, reg, pts[i], pts[i + 1], thr + 1e-9);
+        if (h) { out.push({ sev: 'crash', kind: 'holder', text: text, z: h.z, x: 2 * h.r, tz: h.tz, tr: h.tr, pen: h.d == null ? null : thr - h.d, move: m, item: it.item || '-', tool: m.tool || '?', line: m.line }); return; }
       }
-      if (hit) out.push({ sev: 'crash', kind: 'holder', text: text, z: hit.z, x: 2 * hit.r, tz: hit.tz, tr: hit.tr, pen: hit.pen, move: m, item: it.item || '-', tool: m.tool || '?', line: m.line });
     });
   });
   return out;
@@ -800,6 +841,7 @@ function checkMoves(moves, regions, opts) {
   const out = [];
   const step = opts.metric ? 0.05 : 0.002;
   const atol = opts.metric ? 0.0005 : 0.00002;
+  const capD = opts.metric ? 6 : 0.25;   // deeper penetrations are reported as this value
   moves.forEach(function (m) {
     const it = m.item || {};
     const Rn = opts.center ? (it.radius || 0) : 0;
@@ -810,7 +852,7 @@ function checkMoves(moves, regions, opts) {
     function contact(reg, thr) {
       if (!reg || reg.empty) return null;
       let worst = null;
-      const skip = function (z, r) { return Math.hypot(z - sx, r - sy) <= ex0 + thr && reg.dist(sx, sy) <= thr + opts.tol; };
+      const skip = function (z, r) { return Math.hypot(z - sx, r - sy) <= ex0 + thr && reg.dist(sx, sy, thr + opts.tol) <= thr + opts.tol; };
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = pts[i], b = pts[i + 1];
         const e = thr + 1e-9;
@@ -827,7 +869,7 @@ function checkMoves(moves, regions, opts) {
           }
         });
         [a, b].forEach(function (p) {
-          if (reg.inside(p[0], p[1])) { const dd = reg.dist(p[0], p[1]); if (dd <= opts.tol) return; const pen = thr + dd; if (!worst || pen > worst.pen) worst = { pen: pen, z: p[0], r: p[1], inside: true }; }
+          if (reg.inside(p[0], p[1])) { let dd = reg.dist(p[0], p[1], capD); if (dd <= opts.tol) return; const cap = !isFinite(dd); if (cap) dd = capD; const pen = thr + dd; if (!worst || pen > worst.pen) worst = { pen: pen, z: p[0], r: p[1], inside: true, capped: cap }; }
         });
       }
       return worst;
@@ -842,14 +884,19 @@ function checkMoves(moves, regions, opts) {
           const z = a[0] + (b[0] - a[0]) * k / n, r = a[1] + (b[1] - a[1]) * k / n;
           const bb = reg.bbox;
           if (z < bb[0] - Rn || z > bb[2] + Rn || r < bb[1] - Rn || r > bb[3] + Rn) continue;
-          const d = reg.dist(z, r), sd = reg.inside(z, r) ? -d : d, pen = Rn - sd;
-          if (pen > opts.tol && (!worst || pen > worst.pen)) worst = { pen: pen, z: z, r: r };
+          let sd;
+          let cap = false;
+          if (reg.inside(z, r)) { const d = reg.dist(z, r, capD); cap = !isFinite(d); sd = -(cap ? capD : d); }
+          else { if (Rn <= opts.tol) continue; sd = reg.dist(z, r, Rn); if (!isFinite(sd)) continue; }   // outside: only the nose can reach in
+          const pen = Rn - sd;
+          if (pen > opts.tol && (!worst || pen > worst.pen)) worst = { pen: pen, z: z, r: r, capped: cap };
+          if (worst && worst.capped) return worst;
         }
       }
       return worst;
     }
     const base = { move: m, item: it.item || '-', tool: m.tool || it.tool || '?', line: m.line };
-    const add = function (sev, kind, w, text) { out.push(Object.assign({ sev: sev, kind: kind, z: w.z, x: 2 * w.r, pen: w.pen, text: text }, base)); };
+    const add = function (sev, kind, w, text) { out.push(Object.assign({ sev: sev, kind: kind, z: w.z, x: 2 * w.r, pen: w.pen, capped: !!w.capped, text: text }, base)); };
     let w = contact(regions.fix, Rn + opts.clear);
     if (w) add('crash', 'fix', w, m.type === 'rapid' ? 'G00 fikstüre çarpıyor' : 'Takım fikstüre giriyor');
     if (m.type === 'rapid') {
@@ -1087,7 +1134,7 @@ function runCheck() {
   colFit = null;
   if (!reg.part.empty) {
     const t = progMetric() ? 0.3 : 0.012; let n = 0, on = 0;
-    programs.forEach(p => p.res.moves.forEach(m => { if (m.type === 'rapid' || n >= 4000) return; n++; if (reg.part.dist(m.z1, m.x1 / 2) <= t) on++; }));
+    programs.forEach(p => p.res.moves.forEach(m => { if (m.type === 'rapid' || n >= 4000) return; n++; if (reg.part.dist(m.z1, m.x1 / 2, t) <= t) on++; }));
     if (n) colFit = Math.round(100 * on / n);
   }
   colIssues.sort((a, b) => (a.sev === b.sev ? 0 : a.sev === 'crash' ? -1 : 1) || a.prog.localeCompare(b.prog) || a.line - b.line);
@@ -1275,7 +1322,7 @@ function colRender(refit) {
     if (colIssues.length) {
       h += `<table><tr><th>Seviye</th><th>Program</th><th class="n">Satır</th><th>Item</th><th>Takım</th><th>Hareket</th><th>Sorun</th><th class="n z">Z</th><th class="n x">X Ø</th><th class="n">Giriş miktarı</th></tr>`;
       colIssues.slice(0, 2000).forEach((i, n) => {
-        h += `<tr data-n="${n}" style="cursor:pointer"><td><b style="color:${i.sev === 'crash' ? '#d32f2f' : '#f57c00'}">${i.sev === 'crash' ? 'ÇARPMA' : 'UYARI'}</b></td><td>${xesc(i.prog)}</td><td class="n">${i.line}</td><td>${xesc(i.item)}</td><td>T${xesc(i.tool)}</td><td>${i.move.type === 'rapid' ? 'G00' : i.move.type === 'cut' ? 'Kesme' : 'G94'}</td><td>${xesc(i.text)}</td><td class="n z">${f4(i.z)}</td><td class="n x">${f4(i.x)}</td><td class="n">${f4(i.pen)}</td></tr>`;
+        h += `<tr data-n="${n}" style="cursor:pointer"><td><b style="color:${i.sev === 'crash' ? '#d32f2f' : '#f57c00'}">${i.sev === 'crash' ? 'ÇARPMA' : 'UYARI'}</b></td><td>${xesc(i.prog)}</td><td class="n">${i.line}</td><td>${xesc(i.item)}</td><td>T${xesc(i.tool)}</td><td>${i.move.type === 'rapid' ? 'G00' : i.move.type === 'cut' ? 'Kesme' : 'G94'}</td><td>${xesc(i.text)}</td><td class="n z">${f4(i.z)}</td><td class="n x">${f4(i.x)}</td><td class="n">${i.capped ? '≥' : ''}${f4(i.pen)}</td></tr>`;
       });
       h += '</table>';
     }
@@ -1333,7 +1380,7 @@ function autoOrient() {
     const xf = makeXf({ ox: +colCfg.ox || 0, oy: +colCfg.oy || 0, zDir: z, xDir: x, scale: scale });
     if (!xf.ok) return;
     let n = 0;
-    pts.forEach(q => { const d = xf.toD(q[0], q[1]); if (reg.dist(d[0], d[1]) <= tol) n++; });
+    pts.forEach(q => { const d = xf.toD(q[0], q[1]); if (reg.dist(d[0], d[1], tol) <= tol) n++; });
     if (!best || n > best.n) best = { z, x, n };
   }));
   const pct = Math.round(100 * best.n / pts.length);
