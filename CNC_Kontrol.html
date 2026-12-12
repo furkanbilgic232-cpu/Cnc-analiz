@@ -257,8 +257,8 @@
     <div class="scroll" id="tRefs"><span class="empty">—</span></div>
     <div class="note">
       <p><b>Toplanan mesajlar:</b> item içinde <code>AFTER CUT</code> veya <code>REF</code> geçen tüm yorum/MSG satırları (shimset <code>ADJUST … OFFSET</code> mesajları hariç – onlar Shimset sekmesinde).
-      <b>Konum</b> = mesaj satırına gelindiğinde programda geçerli olan X ve Z (modal, en son hareket).</p>
-      <p><b>Mesajdaki değerler:</b> mesajda <code>Z</code>, <code>X</code>, <code>DIA</code> / <code>Ø</code> ya da <code>REF</code> ile verilen sayılar okunur ve en yakın program değeri (mesajdaki konum, kesilen min/max ya da item içindeki herhangi bir kesim noktası) ile karşılaştırılır.
+      <b>Konum</b> = mesaj satırına gelindiğinde programda geçerli olan X ve Z (modal, en son hareket); mesaj G28'den sonra geliyorsa G28 öncesi son konum alınır (*).</p>
+      <p><b>Mesajdaki değerler:</b> mesaj <code>/</code> ile parçalara bölünür; <code>DIA</code> / <code>Ø</code> geçen parçadaki sayılar çap (X), <code>DROP</code> / <code>DEPTH</code> geçen parçadakiler Z, <code>X…</code> / <code>Z…</code> harfli sayılar o eksen kabul edilir (örn. <code>CHECK AFTER CUT 15.424 DIA. / 0.573 AND 1.887 DROP</code> → Ø15.424, Z 0.573 ve 1.887). Bu sayılar en yakın program değeri (mesajdaki konum, kesilen min/max ya da item içindeki herhangi bir kesim noktası) ile karşılaştırılır.
       Fark Shimset sekmesindeki tolerans içindeyse <span class="st ok">OK</span>, değilse <span class="st wrn">FARKLI</span> gösterilir (shim/radyus payı içeren referanslarda fark beklenebilir – bilgi amaçlıdır).</p>
       <p><b>Kesilen Z / X aralığı:</b> yalnız kesme hareketlerinin (G95 + iş mili dönerken) uç noktaları ve yayların taşma noktaları alınır.
       <span style="color:#2e7d32;font-weight:600">Z</span> program sıfırına göredir (Z0 = parça oturma düzlemi).
@@ -351,7 +351,7 @@ function parseProgram(text, opts) {
       if (!/ADJUST\s*[XZ]\s*-?\s*OFF?SET/.test(u) && (/AFTER\s*-?\s*CUT/.test(u) || /\bREF/.test(u))) {
         ensureItem(lineNo);
         cur.refs.push({ line: lineNo, n: nLabel, kind: /AFTER\s*-?\s*CUT/.test(u) ? 'ac' : 'rf',
-          text: c.replace(/^\s*MSG\s*,?/i, '').replace(/\*+/g, ' ').replace(/\s+/g, ' ').trim(), vals: msgVals(u), X: st.X, Z: st.Z });
+          text: c.replace(/^\s*MSG\s*,?/i, '').replace(/\*+/g, ' ').replace(/\s+/g, ' ').trim(), vals: msgVals(u), X: st.X != null ? st.X : st.pX, Z: st.Z != null ? st.Z : st.pZ, home: st.X == null });
         return;
       }
       const of = u.match(/OFFSET\s*(\d+)/);
@@ -423,7 +423,7 @@ function parseProgram(text, opts) {
       return;
     }
     // G28: referansa dönüş — konum bilinmez hale gelir
-    if (hasG(28)) { if (cur) cur.g28++; st.X = null; st.Z = null; return; }
+    if (hasG(28)) { if (cur) cur.g28++; if (st.X != null) st.pX = st.X; if (st.Z != null) st.pZ = st.Z; st.X = null; st.Z = null; return; }
     // G50/G92 X Z: koordinat sistemi tanımı → konum o değer olur
     if (hasG(92) || hasG(50)) {
       if ('X' in words) st.X = parseFloat(words.X);
@@ -536,16 +536,25 @@ function parseProgram(text, opts) {
   const real = items.filter(function (it) { return it.tool || it.cutLen > 0; });
   return { items: real, metric: metric, header: header, warn: progWarn, rapidRate: rapidRate };
 }
-// mesajdaki sayısal değerler: Z…, X…, DIA/Ø… (çap), REF … (eksen belirsiz)
+// mesajdaki sayısal değerler. Örnekler:
+//   CHECK AFTER CUT 15.424 DIA. / 0.573 AND 1.887 DROP  → Ø15.424 (X), 0.573 ve 1.887 (Z, drop)
+//   AFTER CUT Z1.000 DIA 15.400 · REF. .400
+// Mesaj "/" ile parçalara bölünür; her parçadaki sayının ekseni o parçadaki anahtar kelimeden bulunur:
+//   DIA / Ø / OD / ID → X (çap) · DROP / DEPTH / LENGTH / HEIGHT / FACE → Z · harfli (X15.2, Z1.0) → o eksen · diğerleri → belirsiz
 function msgVals(u) {
-  const out = [], num = '([-+]?(?:\\d+\\.?\\d*|\\.\\d+))';
-  let m;
-  const reA = new RegExp('(?:^|[^A-Z])([XZ])\\s*[:=]?\\s*' + num, 'g');
-  while ((m = reA.exec(u)) !== null) out.push({ ax: m[1], v: parseFloat(m[2]), src: m[1] });
-  const reD = new RegExp('(?:\\bDIA(?:M(?:ETER)?)?\\.?|Ø|\\bO\\/D|\\bI\\/D|\\bOD|\\bID)\\s*[:=]?\\s*' + num, 'g');
-  while ((m = reD.exec(u)) !== null) out.push({ ax: 'X', v: parseFloat(m[1]), src: 'Ø' });
-  const reR = new RegExp('\\bREF(?:ERENCE)?\\.?\\s*[:=]?\\s*' + num, 'g');
-  while ((m = reR.exec(u)) !== null) { const v = parseFloat(m[1]); if (!out.some(function (o) { return o.v === v; })) out.push({ ax: '?', v: v, src: 'REF' }); }
+  const out = [];
+  u.replace(/^\s*MSG\s*,?/, '').split('/').forEach(function (seg) {
+    const isX = /\bDIA|Ø|\bO\.?D\b|\bI\.?D\b/.test(seg), isZ = /\bDROP|\bDEPTH|\bLENGTH|\bHEIGHT|\bFACE/.test(seg);
+    const re = /(^|[^A-Z0-9.])([XZ])?\s*[:=]?\s*([-+]?(?:\d+\.?\d*|\.\d+))/g;
+    let m;
+    while ((m = re.exec(seg)) !== null) {
+      const v = parseFloat(m[3]);
+      if (m[2]) out.push({ ax: m[2], v: v, src: m[2] });
+      else if (isX && !isZ) out.push({ ax: 'X', v: v, src: 'Ø' });
+      else if (isZ && !isX) out.push({ ax: 'Z', v: v, src: 'drop ' });
+      else out.push({ ax: '?', v: v, src: '' });
+    }
+  });
   return out;
 }
 // tek bir kesme hareketinin süresi (dk), verilen F ve S ile (G96'da çap boyunca 12 adım)
@@ -1156,12 +1165,12 @@ function renderRef() {
   let g = `<table><thead><tr><th>Program</th><th>Item</th><th>Takım</th><th>Tür</th><th>Satır</th><th>Yer</th><th class="n x">Konum X</th><th class="n z">Konum Z</th>
     <th class="n sep">Mesajdaki değer</th><th>En yakın program değeri</th><th class="n">Fark</th><th>Durum</th><th>Mesaj</th></tr></thead><tbody>`;
   show.forEach(({ p, it, r, e }) => {
-    const vals = e.length ? e.map(q => `${q.v.src === 'REF' ? 'REF ' : q.v.src === 'Ø' ? 'Ø' : q.v.src}${f4(q.v.v)}`).join('<br>') : '<span class="empty">sayı yok</span>';
+    const vals = e.length ? e.map(q => `${q.v.src}${f4(q.v.v)}`).join('<br>') : '<span class="empty">sayı yok</span>';
     const near = e.map(q => q.best ? `${q.best.n} ${f4(q.best.p)}` : '—').join('<br>');
     const dif = e.map(q => q.best ? f5(q.best.d) : '').join('<br>');
     const stt = e.map(q => RTAG[q.status]).join('<br>');
     g += `<tr><td>${xesc(p.prog)}</td><td><b>${xesc(it.item)}</b></td><td>T${xesc(tkey(it))}</td><td>${KIND[r.kind]}</td><td>${r.n || 'satır ' + r.line}</td>
-      <td>${r.afterCut ? 'item sonu' : '<span class="dim">kesim arası</span>'}</td><td class="n x">${fv(r.X)}</td><td class="n z">${fv(r.Z)}</td>
+      <td>${r.afterCut ? 'item sonu' : '<span class="dim">kesim arası</span>'}</td><td class="n x"${r.home ? ' title="G28 sonrası mesaj: G28 öncesi son konum"' : ''}>${fv(r.X)}${r.home ? '*' : ''}</td><td class="n z">${fv(r.Z)}${r.home ? '*' : ''}</td>
       <td class="n sep">${vals}</td><td>${near}</td><td class="n">${dif}</td><td>${stt}</td><td class="msg">${xesc(r.text)}</td></tr>`;
   });
   $('tRefs').innerHTML = show.length ? g + '</tbody></table>' : '<span class="empty">Programda AFTER CUT / REF mesajı bulunamadı.</span>';
