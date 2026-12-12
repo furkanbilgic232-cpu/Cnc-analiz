@@ -257,9 +257,8 @@
     <div class="scroll" id="tRefs"><span class="empty">—</span></div>
     <div class="note">
       <p><b>Toplanan mesajlar:</b> item içinde <code>AFTER CUT</code> veya <code>REF</code> geçen tüm yorum/MSG satırları (shimset <code>ADJUST … OFFSET</code> mesajları hariç – onlar Shimset sekmesinde).
-      <b>Konum</b> = mesaj satırına gelindiğinde programda geçerli olan X ve Z (modal, en son hareket); mesaj G28'den sonra geliyorsa G28 öncesi son konum alınır (*).</p>
-      <p><b>Mesajdaki değerler:</b> mesaj <code>/</code> ile parçalara bölünür; <code>DIA</code> / <code>Ø</code> geçen parçadaki sayılar çap (X), <code>DROP</code> / <code>DEPTH</code> geçen parçadakiler Z, <code>X…</code> / <code>Z…</code> harfli sayılar o eksen kabul edilir (örn. <code>CHECK AFTER CUT 15.424 DIA. / 0.573 AND 1.887 DROP</code> → Ø15.424, Z 0.573 ve 1.887). Bu sayılar en yakın program değeri (mesajdaki konum, kesilen min/max ya da item içindeki herhangi bir kesim noktası) ile karşılaştırılır.
-      Fark Shimset sekmesindeki tolerans içindeyse <span class="st ok">OK</span>, değilse <span class="st wrn">FARKLI</span> gösterilir (shim/radyus payı içeren referanslarda fark beklenebilir – bilgi amaçlıdır).</p>
+      <b>Yer</b>: son kesme hareketinden sonra geliyorsa <i>item sonu</i>, kesimlerin arasındaysa <i>kesim arası</i>.</p>
+      <p><b>Mesajdaki değerler</b> kendi OP dosyanla karşılaştırman için ayrı sütunlara yazılır (otomatik karşılaştırma yapılmaz). Mesaj <code>/</code> ile parçalara bölünür; <code>DIA</code> / <code>Ø</code> geçen parçadaki sayılar <b>Ø (çap)</b>, <code>DROP</code> / <code>DEPTH</code> geçen parçadakiler <b>Z / drop</b>, <code>X…</code> / <code>Z…</code> harfli sayılar o eksen sütununa yazılır, eksen bulunamayanlar <b>Diğer</b> sütununa (örn. <code>CHECK AFTER CUT 15.424 DIA. / 0.573 AND 1.887 DROP</code> → Ø 15.424, Z/drop 0.573 ve 1.887).</p>
       <p><b>Kesilen Z / X aralığı:</b> yalnız kesme hareketlerinin (G95 + iş mili dönerken) uç noktaları ve yayların taşma noktaları alınır.
       <span style="color:#2e7d32;font-weight:600">Z</span> program sıfırına göredir (Z0 = parça oturma düzlemi).
       <span style="color:#c62828;font-weight:600">X</span> çaptır (Ø), merkez = parça ekseni (X0).</p>
@@ -293,7 +292,7 @@ function parseProgram(text, opts) {
     cur = { item: no, desc: desc, radius: null, material: '', tool: null, offset: null, checkInsert: 0, passes: [], startLine: lineNo, endLine: lineNo, offsetMsg: '',
             toolCalls: 0, toolChanges: 0, g28: 0, m00: 0, m01: 0, dwell: 0, spindleOffFeed: 0, noSpeedCut: 0,
             rpmMin: Infinity, rpmMax: 0, vcMin: Infinity, vcMax: 0, fMin: Infinity, fMax: 0, maxS: 0, css: false, vc: [], moves: [], fLen: {}, sLen: {},
-            xMin: null, xMax: null, zMin: null, zMax: null, lastCutLine: 0, refs: [], cutX: {}, cutZ: {} };
+            xMin: null, xMax: null, zMin: null, zMax: null, lastCutLine: 0, refs: [] };
     items.push(cur);
     newPass();
   }
@@ -478,7 +477,6 @@ function parseProgram(text, opts) {
         if (perRev && st.spindle) {
           const q = perRevTime(len, st.X, nx);
           ext(cur, st.X, st.Z); ext(cur, nx, nz); cur.lastCutLine = lineNo;
-          cur.cutX[st.X] = 1; cur.cutX[nx] = 1; cur.cutZ[st.Z] = 1; cur.cutZ[nz] = 1;
           if (arc) {   // yay taşması: süpürmenin geçtiği çeyrek noktaları
             for (let k = 0; k < 4; k++) {
               const qa = k * Math.PI / 2;
@@ -529,7 +527,6 @@ function parseProgram(text, opts) {
     it.mainS = sk != null ? parseFloat(sk.slice(1)) : 0;
     it.metric = metric;
     it.refs.forEach(function (r) { r.afterCut = it.lastCutLine > 0 && r.line > it.lastCutLine; });
-    it.cutX = Object.keys(it.cutX).map(Number); it.cutZ = Object.keys(it.cutZ).map(Number);
     delete it.fLen; delete it.sLen;
     if (!it.offset && it.offsetMsg) it.offset = it.offsetMsg.padStart(2, '0');
   });
@@ -1119,23 +1116,15 @@ function shimSheets() {
 // ======================================================================
 const KIND = { ac: '<span class="kind ac">AFTER CUT</span>', rf: '<span class="kind rf">REF</span>' };
 const KTXT = { ac: 'AFTER CUT', rf: 'REF' };
-// mesajdaki her değeri en yakın program değeriyle karşılaştır
-function evalRef(r, it, T) {
-  const cand = ax => ax === 'X'
-    ? [['konum X', r.X], ['min Ø', it.xMin], ['max Ø', it.xMax]].concat(it.cutX.map(v => ['kesim X', v]))
-    : [['konum Z', r.Z], ['min Z', it.zMin], ['max Z', it.zMax]].concat(it.cutZ.map(v => ['kesim Z', v]));
-  return r.vals.map(v => {
-    const list = (v.ax === '?' ? cand('Z').concat(cand('X')) : cand(v.ax)).filter(c => c[1] != null);
-    let best = null;
-    list.forEach(c => { const d = v.v - c[1]; if (!best || Math.abs(d) < Math.abs(best.d)) best = { n: c[0], p: c[1], d }; });
-    return { v, best, status: !best ? 'wrn' : Math.abs(best.d) <= T + 1e-9 ? 'ok' : 'wrn' };
-  });
+// mesajdaki değerleri eksene göre ayır (karşılaştırma yok – kendi OP dosyanla karşılaştırmak için)
+function splitVals(r) {
+  const g = ax => r.vals.filter(v => v.ax === ax).map(v => v.v);
+  return { X: g('X'), Z: g('Z'), O: g('?') };
 }
-const RTAG = { ok: '<span class="st ok">OK</span>', wrn: '<span class="st wrn">FARKLI</span>' };
 function refRows() {
-  const T = tol(), items = [], refs = [];
+  const items = [], refs = [];
   allItems().forEach(({ p, it }) => {
-    const ev = it.refs.map(r => ({ r, e: evalRef(r, it, T) }));
+    const ev = it.refs.map(r => ({ r, e: splitVals(r) }));
     items.push({ p, it, ev });
     ev.forEach(x => refs.push({ p, it, r: x.r, e: x.e }));
   });
@@ -1147,9 +1136,8 @@ function renderRef() {
   if (!programs.length) { cnt.textContent = '–'; $('kpiRef').innerHTML = ''; $('tRefItems').innerHTML = '<span class="empty">Henüz program yüklenmedi.</span>'; $('tRefs').innerHTML = '<span class="empty">—</span>'; return; }
   const { items, refs } = refRows(), filt = $('fRef').value;
   const nAc = refs.filter(x => x.r.kind === 'ac').length, nRf = refs.length - nAc;
-  const nDiff = refs.filter(x => x.e.some(q => q.status !== 'ok')).length;
   cnt.textContent = refs.length;
-  $('kpiRef').innerHTML = `<div class="kpis" style="margin-bottom:12px">${kpiBox('Item', items.length)}${kpiBox('AFTER CUT', nAc)}${kpiBox('REF', nRf)}${kpiBox('Mesajsız item', items.filter(x => !x.ev.length).length)}${kpiBox('Değer farklı', nDiff, nDiff ? 'wrnk' : '')}</div>`;
+  $('kpiRef').innerHTML = `<div class="kpis" style="margin-bottom:12px">${kpiBox('Item', items.length)}${kpiBox('AFTER CUT', nAc)}${kpiBox('REF', nRf)}${kpiBox('Mesajsız item', items.filter(x => !x.ev.length).length)}</div>`;
   let h = `<table><thead><tr><th>Program</th><th>Item</th><th>Açıklama</th><th>Takım</th><th class="n">Radyus</th>
     <th class="n z">Kesilen min Z</th><th class="n z">Kesilen max Z</th><th class="n x">Kesilen min X Ø</th><th class="n x">Kesilen max X Ø</th>
     <th class="n sep">AFTER CUT</th><th class="n">REF</th><th>Item sonundaki mesaj(lar)</th><th class="n">Satır</th></tr></thead><tbody>`;
@@ -1162,31 +1150,26 @@ function renderRef() {
   });
   $('tRefItems').innerHTML = h + '</tbody></table>';
   const show = refs.filter(x => !filt || x.r.kind === filt);
-  let g = `<table><thead><tr><th>Program</th><th>Item</th><th>Takım</th><th>Tür</th><th>Satır</th><th>Yer</th><th class="n x">Konum X</th><th class="n z">Konum Z</th>
-    <th class="n sep">Mesajdaki değer</th><th>En yakın program değeri</th><th class="n">Fark</th><th>Durum</th><th>Mesaj</th></tr></thead><tbody>`;
+  const fl4 = a => a.length ? a.map(f4).join('<br>') : '';
+  let g = `<table><thead><tr><th>Program</th><th>Item</th><th>Takım</th><th>Tür</th><th>Satır</th><th>Yer</th>
+    <th class="n x sep">Ø (çap)</th><th class="n z">Z / drop</th><th class="n">Diğer sayılar</th><th>Mesaj</th></tr></thead><tbody>`;
   show.forEach(({ p, it, r, e }) => {
-    const vals = e.length ? e.map(q => `${q.v.src}${f4(q.v.v)}`).join('<br>') : '<span class="empty">sayı yok</span>';
-    const near = e.map(q => q.best ? `${q.best.n} ${f4(q.best.p)}` : '—').join('<br>');
-    const dif = e.map(q => q.best ? f5(q.best.d) : '').join('<br>');
-    const stt = e.map(q => RTAG[q.status]).join('<br>');
     g += `<tr><td>${xesc(p.prog)}</td><td><b>${xesc(it.item)}</b></td><td>T${xesc(tkey(it))}</td><td>${KIND[r.kind]}</td><td>${r.n || 'satır ' + r.line}</td>
-      <td>${r.afterCut ? 'item sonu' : '<span class="dim">kesim arası</span>'}</td><td class="n x"${r.home ? ' title="G28 sonrası mesaj: G28 öncesi son konum"' : ''}>${fv(r.X)}${r.home ? '*' : ''}</td><td class="n z">${fv(r.Z)}${r.home ? '*' : ''}</td>
-      <td class="n sep">${vals}</td><td>${near}</td><td class="n">${dif}</td><td>${stt}</td><td class="msg">${xesc(r.text)}</td></tr>`;
+      <td>${r.afterCut ? 'item sonu' : '<span class="dim">kesim arası</span>'}</td>
+      <td class="n x sep"><b>${fl4(e.X)}</b></td><td class="n z"><b>${fl4(e.Z)}</b></td><td class="n">${fl4(e.O)}</td><td class="msg">${xesc(r.text)}</td></tr>`;
   });
   $('tRefs').innerHTML = show.length ? g + '</tbody></table>' : '<span class="empty">Programda AFTER CUT / REF mesajı bulunamadı.</span>';
 }
 function refSheets() {
-  const { items, refs } = refRows(), n4 = v => v == null ? '' : Math.round(v * 10000) / 10000, n5 = v => v == null ? '' : Math.round(v * 100000) / 100000;
+  const { items, refs } = refRows(), n4 = v => v == null ? '' : Math.round(v * 10000) / 10000;
   const s1 = [['Program', 'Dosya', 'Item', 'Açıklama', 'Takım', 'Radyus', 'Kesilen min Z', 'Kesilen max Z', 'Kesilen min X Ø', 'Kesilen max X Ø', 'AFTER CUT', 'REF', 'Item sonundaki mesaj(lar)', 'Başlangıç satırı', 'Bitiş satırı']];
   items.forEach(({ p, it, ev }) => s1.push([p.prog, p.file, it.item, it.desc, 'T' + tkey(it), it.radius, n4(it.zMin), n4(it.zMax), n4(it.xMin), n4(it.xMax),
     ev.filter(x => x.r.kind === 'ac').length, ev.filter(x => x.r.kind === 'rf').length, ev.filter(x => x.r.afterCut).map(x => KTXT[x.r.kind] + ': ' + x.r.text).join(' | '), it.startLine, it.endLine]));
-  const s2 = [['Program', 'Item', 'Takım', 'Tür', 'Satır', 'Yer', 'Konum X', 'Konum Z', 'Mesajdaki değer', 'En yakın program değeri', 'Program değeri', 'Fark', 'Durum', 'Mesaj']];
-  refs.forEach(({ p, it, r, e }) => {
-    const base = [p.prog, it.item, 'T' + tkey(it), KTXT[r.kind], r.n || r.line, r.afterCut ? 'item sonu' : 'kesim arası', n4(r.X), n4(r.Z)];
-    if (!e.length) s2.push([...base, '', '', '', '', '', r.text]);
-    e.forEach(q => s2.push([...base, n4(q.v.v), q.best ? q.best.n : '', q.best ? n4(q.best.p) : '', q.best ? n5(q.best.d) : '', q.status === 'ok' ? 'OK' : 'FARKLI', r.text]));
-  });
-  return [{ name: 'Ref-Item Özeti', rows: s1, widths: [22, 22, 8, 24, 9, 8, 13, 13, 14, 14, 10, 7, 60, 14, 12] }, { name: 'Referans-AfterCut', rows: s2, widths: [22, 8, 9, 11, 9, 12, 11, 11, 15, 22, 14, 11, 10, 60] }];
+  const j = a => a.map(n4).join(' / ');
+  const s2 = [['Program', 'Item', 'Takım', 'Tür', 'Satır', 'Yer', 'Ø (çap)', 'Z / drop', 'Diğer sayılar', 'Mesaj']];
+  refs.forEach(({ p, it, r, e }) => s2.push([p.prog, it.item, 'T' + tkey(it), KTXT[r.kind], r.n || r.line, r.afterCut ? 'item sonu' : 'kesim arası',
+    e.X.length === 1 ? n4(e.X[0]) : j(e.X), e.Z.length === 1 ? n4(e.Z[0]) : j(e.Z), j(e.O), r.text]));
+  return [{ name: 'Ref-Item Özeti', rows: s1, widths: [22, 22, 8, 24, 9, 8, 13, 13, 14, 14, 10, 7, 60, 14, 12] }, { name: 'Referans-AfterCut', rows: s2, widths: [22, 8, 9, 11, 9, 12, 14, 18, 14, 70] }];
 }
 
 // ---------------- Excel ----------------
