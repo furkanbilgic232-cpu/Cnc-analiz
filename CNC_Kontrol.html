@@ -130,6 +130,10 @@
   .kind { display:inline-block; font-size:11px; font-weight:700; border-radius:10px; padding:1px 8px; }
   .kind.ac { background:#ede7f6; color:#5e35b1; }
   .kind.rf { background:var(--acc2); color:var(--acc); }
+  .kind.gc { background:#e0f2f1; color:#00695c; }
+  .kind.fc { background:#fff3e0; color:#b45309; }
+  td.mOk { background:#e6f4ea; color:#1d7a3a; font-weight:700; }
+  td.mWarn { background:#fff1e0; color:#c25400; font-weight:700; }
 </style>
 </head>
 <body>
@@ -234,6 +238,7 @@
     <div class="note">
       <p><b>Tanımlar:</b> Radyus ve malzeme item başındaki <code>RAD …</code> mesajından alınır. Takım/offset <code>T0313</code> → takım 03, offset 13.
       Her <code>CHECK INSERT</code> yeni bir kesme geçişi başlatır; <b>Kullanılan uç</b> = CHECK INSERT + 1 (takım özetinde takımın toplam CHECK INSERT sayısı + 1). <b>Uç başına yol</b> = her CHECK INSERT arasındaki kesme yolu.
+      <b>Malzeme rengi:</b> karbürde (CARBIDE) ana kesme hızı 200 SFM'e kadar <span style="background:#e6f4ea;color:#1d7a3a;font-weight:700;padding:0 4px">yeşil</span>, üstü <span style="background:#fff1e0;color:#c25400;font-weight:700;padding:0 4px">turuncu</span>; seramikte 200 SFM altı turuncu, 200 ve üstü yeşil (metrik programda 61 m/dk). Kesme hızını değiştirince renk de güncellenir.
       <span style="color:var(--crit);font-weight:700">Kırmızı</span> süreler en uzun 5 (az satırda daha az) değerdir.
       Takımlar takım + offset ile ayrılır (T0515 = takım 05, offset 15). <b>Kesme hızı</b> inç programda SFM (π·Ø·devir/12), metrikte m/dk; G96'da devir sınırına takılınca programlanandan düşük çıkar. Üzerine gelince devir görünür.</p>
       <p><b>Kesme</b> = iş mili dönerken G95 (devir başı ilerleme) modundaki G01/G02/G03 ve G32 diş hareketleri. X çap kabul edilir, yaylar R veya I/K ile hesaplanır.
@@ -248,15 +253,15 @@
   <!-- ================= SEKME 3: REFERANSLAR & AFTER CUT ================= -->
   <section class="pane" id="p-ref">
   <div class="card">
-    <h2>Item özeti <span class="hint">kesilen min/max <span style="color:#2e7d32;font-weight:700">Z</span> ve <span style="color:#c62828;font-weight:700">X Ø</span> · item sonundaki REF / AFTER CUT mesajları</span></h2>
+    <h2>Item özeti <span class="hint">kesilen min/max <span style="color:#2e7d32;font-weight:700">Z</span> ve <span style="color:#c62828;font-weight:700">X Ø</span> · item sonundaki AFTER CUT / GAGE CUT / FINISH CUT / REF mesajları</span></h2>
     <div id="kpiRef"></div>
     <div class="scroll" id="tRefItems"><span class="empty">Henüz program yüklenmedi.</span></div>
   </div>
   <div class="card">
-    <h2>Referans ve After cut mesajları <span class="hint">Göster: <select id="fRef"><option value="">Tümü</option><option value="ac">Yalnız AFTER CUT</option><option value="rf">Yalnız REF</option></select></span></h2>
+    <h2>Referans ve After cut mesajları <span class="hint">Göster: <select id="fRef"><option value="">Tümü</option><option value="ac">Yalnız AFTER CUT</option><option value="gc">Yalnız GAGE CUT</option><option value="fc">Yalnız FINISH CUT</option><option value="rf">Yalnız REF</option></select></span></h2>
     <div class="scroll" id="tRefs"><span class="empty">—</span></div>
     <div class="note">
-      <p><b>Toplanan mesajlar:</b> item içinde <code>AFTER CUT</code> veya <code>REF</code> geçen tüm yorum/MSG satırları (shimset <code>ADJUST … OFFSET</code> mesajları hariç – onlar Shimset sekmesinde).
+      <p><b>Toplanan mesajlar:</b> item içinde <code>AFTER CUT</code>, <code>CHECK GAGE CUT</code>, <code>CHECK FINISH CUT</code> veya <code>REF</code> geçen tüm yorum/MSG satırları (shimset <code>ADJUST … OFFSET</code> mesajları hariç – onlar Shimset sekmesinde).
       <b>Yer</b>: son kesme hareketinden sonra geliyorsa <i>item sonu</i>, kesimlerin arasındaysa <i>kesim arası</i>.</p>
       <p><b>Mesajdaki değerler</b> kendi OP dosyanla karşılaştırman için ayrı sütunlara yazılır (otomatik karşılaştırma yapılmaz). Mesaj <code>/</code> ile parçalara bölünür; <code>DIA</code> / <code>Ø</code> geçen parçadaki sayılar <b>Ø (çap)</b>, <code>DROP</code> / <code>DEPTH</code> geçen parçadakiler <b>Z / drop</b>, <code>X…</code> / <code>Z…</code> harfli sayılar o eksen sütununa yazılır, eksen bulunamayanlar <b>Diğer</b> sütununa (örn. <code>CHECK AFTER CUT 15.424 DIA. / 0.573 AND 1.887 DROP</code> → Ø 15.424, Z/drop 0.573 ve 1.887).</p>
       <p><b>Kesilen Z / X aralığı:</b> yalnız kesme hareketlerinin (G95 + iş mili dönerken) uç noktaları ve yayların taşma noktaları alınır.
@@ -347,9 +352,10 @@ function parseProgram(text, opts) {
       }
       if (/CHECK\s*INSERT/.test(u)) { ensureItem(lineNo); cur.checkInsert++; newPass(); return; }
       // referans / after cut mesajları (shimset ADJUST … OFFSET hariç)
-      if (!/ADJUST\s*[XZ]\s*-?\s*OFF?SET/.test(u) && (/AFTER\s*-?\s*CUT/.test(u) || /\bREF/.test(u))) {
+      const rk = refKind(u);
+      if (rk) {
         ensureItem(lineNo);
-        cur.refs.push({ line: lineNo, n: nLabel, kind: /AFTER\s*-?\s*CUT/.test(u) ? 'ac' : 'rf',
+        cur.refs.push({ line: lineNo, n: nLabel, kind: rk,
           text: c.replace(/^\s*MSG\s*,?/i, '').replace(/\*+/g, ' ').replace(/\s+/g, ' ').trim(), vals: msgVals(u), X: st.X != null ? st.X : st.pX, Z: st.Z != null ? st.Z : st.pZ, home: st.X == null });
         return;
       }
@@ -532,6 +538,15 @@ function parseProgram(text, opts) {
   });
   const real = items.filter(function (it) { return it.tool || it.cutLen > 0; });
   return { items: real, metric: metric, header: header, warn: progWarn, rapidRate: rapidRate };
+}
+// item mesajı türü: AFTER CUT, CHECK GAGE CUT, CHECK FINISH CUT, REF (shimset ADJUST … OFFSET hariç)
+function refKind(u) {
+  if (/ADJUST\s*[XZ]\s*-?\s*OFF?SET/.test(u)) return null;
+  if (/AFTER\s*-?\s*CUT/.test(u)) return 'ac';
+  if (/CHECK\s*GA?U?GE\s*-?\s*CUT/.test(u)) return 'gc';
+  if (/CHECK\s*FINISH\s*-?\s*CUT/.test(u)) return 'fc';
+  if (/\bREF/.test(u)) return 'rf';
+  return null;
 }
 // mesajdaki sayısal değerler. Örnekler:
 //   CHECK AFTER CUT 15.424 DIA. / 0.573 AND 1.887 DROP  → Ø15.424 (X), 0.573 ve 1.887 (Z, drop)
@@ -934,6 +949,27 @@ const lc=(v,thr)=> v>0 && v>=thr ? ' long' : '';
 const MATS=[{k:'carb', n:'Karbür (CARBIDE)', c:'#257de0', re:/CARB|KARB/}, {k:'cer', n:'Sermet / Seramik', c:'#008a17', re:/CER|SER[AM]/}, {k:'oth', n:'Malzeme yok / diğer', c:'#8a94a3', re:/.*/}];
 const NONCUT='#c9cfd8';
 function matOf(t){ const m=t.mats.join(' ').toUpperCase(); return MATS.find(x=>x.re.test(m)); }
+// malzeme hücresi rengi: karbürde SFM ≤ 200 yeşil, üstü turuncu · seramikte SFM < 200 turuncu, ≥ 200 yeşil (metrikte 61 m/dk)
+const SFM_LIM = 200;
+function itemVc(it){                                   // değiştirilen değer dahil ana kesme hızı (SFM / m/dk)
+  if(!(it.mainS>0)) return null;
+  if(it.mainCss) return effS(it);
+  return it.vcMax>0 ? it.vcMax*effS(it)/it.mainS : null; // G97: programdaki en yüksek kesme hızı, devir oranıyla ölçeklenir
+}
+function matCls(mat, vc){
+  if(vc==null) return '';
+  const lim = unit()==='mm' ? SFM_LIM*0.3048 : SFM_LIM, m=String(mat||'').toUpperCase();
+  if(/CARB|KARB/.test(m)) return vc<=lim+1e-9 ? 'mOk' : 'mWarn';
+  if(/CER|SER[AM]/.test(m)) return vc<lim-1e-9 ? 'mWarn' : 'mOk';
+  return '';
+}
+function itemMat(it){ const vc=itemVc(it), c=matCls(it.material, vc);
+  return `<td class="${c}"${c?` title="Ana kesme hızı ${Math.round(vc)} ${vcUnit()} · sınır ${unit()==='mm'?Math.round(SFM_LIM*0.3048)+' m/dk':SFM_LIM+' SFM'}"`:''}>${xesc(it.material)}</td>`; }
+function toolMat(t){
+  const its=allItems().filter(({it})=>tkey(it)===t.tool).map(({it})=>({c:matCls(it.material,itemVc(it)), v:itemVc(it)})).filter(x=>x.c);
+  const c = its.some(x=>x.c==='mWarn') ? 'mWarn' : its.length ? 'mOk' : '';
+  const vs=its.map(x=>Math.round(x.v)); 
+  return `<td class="${c}"${c?` title="Ana kesme hızı ${[...new Set(vs)].join(' / ')} ${vcUnit()}"`:''}>${xesc(t.mats.join(', '))}</td>`; }
 function render(){
   const has=programs.length>0;
   $('bXls').disabled = !has;
@@ -997,7 +1033,7 @@ function renderAna(){
   const thC=longThr(ts.map(t=>t.t.cut)), thT=longThr(ts.map(t=>t.total));
   ts.forEach(t=>{
     const ppe=partsPerEdge(t);
-    h+=`<tr class="click${toolFilter===t.tool?' sel':''}" data-tool="${xesc(t.tool)}"><td><b>T${xesc(t.tool)}</b></td><td>${t.radii.map(r=>'R'+r).join(', ')||'<span class="warn">yok</span>'}</td><td>${xesc(t.mats.join(', '))}</td><td class="n" title="${xesc(t.items.join(', '))}">${t.items.length}</td>
+    h+=`<tr class="click${toolFilter===t.tool?' sel':''}" data-tool="${xesc(t.tool)}"><td><b>T${xesc(t.tool)}</b></td><td>${t.radii.map(r=>'R'+r).join(', ')||'<span class="warn">yok</span>'}</td>${toolMat(t)}<td class="n" title="${xesc(t.items.join(', '))}">${t.items.length}</td>
       <td class="n sep">${t.ci}</td><td class="n"><b>${t.inserts}</b></td>
       <td class="n sep">${fl(t.len)}</td><td class="n${lc(t.t.cut,thC)}"><b>${ft(t.t.cut)}</b></td>
       <td class="n sep">${fl(t.idleLen)}</td><td class="n">${ft(t.t.idle)}</td>
@@ -1039,7 +1075,7 @@ function renderAna(){
     const tt=itemTimes(it), tot=totT(tt);
     st.ci+=it.checkInsert; st.uc+=it.checkInsert+1; st.len+=it.cutLen; addT(st.t, tt);
     const extra=[]; if(it.toolChanges) extra.push(`${it.toolChanges} değişim`); if(it.g28) extra.push(`${it.g28}×G28`); if(it.dwell) extra.push(`G04 ${it.dwell.toFixed(1)}sn`); if(it.m00) extra.push(`${it.m00}×M00`);
-    g+=`<tr><td>${xesc(p.prog)}</td><td>${xesc(it.item)}</td><td>${xesc(it.desc)}</td><td><b>T${xesc(tkey(it))}</b></td><td class="n">${it.radius!=null?it.radius:'<span class="warn">yok</span>'}</td><td>${xesc(it.material)}</td>
+    g+=`<tr><td>${xesc(p.prog)}</td><td>${xesc(it.item)}</td><td>${xesc(it.desc)}</td><td><b>T${xesc(tkey(it))}</b></td><td class="n">${it.radius!=null?it.radius:'<span class="warn">yok</span>'}</td>${itemMat(it)}
       <td class="n sep">${it.checkInsert}</td><td class="n">${it.checkInsert+1}</td><td>${it.passes.filter(q=>q.cutLen>0).map(q=>fl(q.cutLen)).join(' / ')}</td><td class="n">${fl(it.cutLen)}</td><td class="n${lc(tt.cut,iC)}"><b>${ft(tt.cut)}</b></td>
       <td class="n sep">${ft(tt.idle)}</td>
       <td class="n sep" title="${xesc(extra.join(', '))}">${ft(tt.tc+tt.stop)}</td><td class="n${lc(tot,iT)}"><b>${ft(tot)}</b></td>
@@ -1114,8 +1150,9 @@ function shimSheets() {
 // ======================================================================
 //  Sekme 3: Referanslar & After cut (item sonundaki mesajlar, kesilen aralık)
 // ======================================================================
-const KIND = { ac: '<span class="kind ac">AFTER CUT</span>', rf: '<span class="kind rf">REF</span>' };
-const KTXT = { ac: 'AFTER CUT', rf: 'REF' };
+const RK = ['ac', 'gc', 'fc', 'rf'];
+const KTXT = { ac: 'AFTER CUT', gc: 'GAGE CUT', fc: 'FINISH CUT', rf: 'REF' };
+const KIND = {}; RK.forEach(k => KIND[k] = `<span class="kind ${k}">${KTXT[k]}</span>`);
 // mesajdaki değerleri eksene göre ayır (karşılaştırma yok – kendi OP dosyanla karşılaştırmak için)
 function splitVals(r) {
   const g = ax => r.vals.filter(v => v.ax === ax).map(v => v.v);
@@ -1135,17 +1172,17 @@ function renderRef() {
   const cnt = $('cntRef');
   if (!programs.length) { cnt.textContent = '–'; $('kpiRef').innerHTML = ''; $('tRefItems').innerHTML = '<span class="empty">Henüz program yüklenmedi.</span>'; $('tRefs').innerHTML = '<span class="empty">—</span>'; return; }
   const { items, refs } = refRows(), filt = $('fRef').value;
-  const nAc = refs.filter(x => x.r.kind === 'ac').length, nRf = refs.length - nAc;
+  const nk = k => refs.filter(x => x.r.kind === k).length;
   cnt.textContent = refs.length;
-  $('kpiRef').innerHTML = `<div class="kpis" style="margin-bottom:12px">${kpiBox('Item', items.length)}${kpiBox('AFTER CUT', nAc)}${kpiBox('REF', nRf)}${kpiBox('Mesajsız item', items.filter(x => !x.ev.length).length)}</div>`;
+  $('kpiRef').innerHTML = `<div class="kpis" style="margin-bottom:12px">${kpiBox('Item', items.length)}${RK.map(k => kpiBox(KTXT[k], nk(k))).join('')}${kpiBox('Mesajsız item', items.filter(x => !x.ev.length).length)}</div>`;
   let h = `<table><thead><tr><th>Program</th><th>Item</th><th>Açıklama</th><th>Takım</th><th class="n">Radyus</th>
     <th class="n z">Kesilen min Z</th><th class="n z">Kesilen max Z</th><th class="n x">Kesilen min X Ø</th><th class="n x">Kesilen max X Ø</th>
-    <th class="n sep">AFTER CUT</th><th class="n">REF</th><th>Item sonundaki mesaj(lar)</th><th class="n">Satır</th></tr></thead><tbody>`;
+    ${RK.map((k, i) => `<th class="n${i ? '' : ' sep'}">${KTXT[k]}</th>`).join('')}<th>Item sonundaki mesaj(lar)</th><th class="n">Satır</th></tr></thead><tbody>`;
   items.forEach(({ p, it, ev }) => {
     const last = ev.filter(x => x.r.afterCut).map(x => KIND[x.r.kind] + ' ' + xesc(x.r.text)).join('<br>');
     h += `<tr><td>${xesc(p.prog)}</td><td><b>${xesc(it.item)}</b></td><td>${xesc(it.desc)}</td><td>T${xesc(tkey(it))}</td><td class="n">${it.radius != null ? it.radius : '<span class="warn">yok</span>'}</td>
       <td class="n z">${fv(it.zMin)}</td><td class="n z">${fv(it.zMax)}</td><td class="n x">${fv(it.xMin)}</td><td class="n x">${fv(it.xMax)}</td>
-      <td class="n sep">${ev.filter(x => x.r.kind === 'ac').length || ''}</td><td class="n">${ev.filter(x => x.r.kind === 'rf').length || ''}</td>
+      ${RK.map((k, i) => `<td class="n${i ? '' : ' sep'}">${ev.filter(x => x.r.kind === k).length || ''}</td>`).join('')}
       <td class="msg">${last || '<span class="empty">—</span>'}</td><td class="n">${it.startLine}–${it.endLine}</td></tr>`;
   });
   $('tRefItems').innerHTML = h + '</tbody></table>';
@@ -1158,18 +1195,18 @@ function renderRef() {
       <td>${r.afterCut ? 'item sonu' : '<span class="dim">kesim arası</span>'}</td>
       <td class="n x sep"><b>${fl4(e.X)}</b></td><td class="n z"><b>${fl4(e.Z)}</b></td><td class="n">${fl4(e.O)}</td><td class="msg">${xesc(r.text)}</td></tr>`;
   });
-  $('tRefs').innerHTML = show.length ? g + '</tbody></table>' : '<span class="empty">Programda AFTER CUT / REF mesajı bulunamadı.</span>';
+  $('tRefs').innerHTML = show.length ? g + '</tbody></table>' : '<span class="empty">Programda AFTER CUT / GAGE CUT / FINISH CUT / REF mesajı bulunamadı.</span>';
 }
 function refSheets() {
   const { items, refs } = refRows(), n4 = v => v == null ? '' : Math.round(v * 10000) / 10000;
-  const s1 = [['Program', 'Dosya', 'Item', 'Açıklama', 'Takım', 'Radyus', 'Kesilen min Z', 'Kesilen max Z', 'Kesilen min X Ø', 'Kesilen max X Ø', 'AFTER CUT', 'REF', 'Item sonundaki mesaj(lar)', 'Başlangıç satırı', 'Bitiş satırı']];
+  const s1 = [['Program', 'Dosya', 'Item', 'Açıklama', 'Takım', 'Radyus', 'Kesilen min Z', 'Kesilen max Z', 'Kesilen min X Ø', 'Kesilen max X Ø', ...RK.map(k => KTXT[k]), 'Item sonundaki mesaj(lar)', 'Başlangıç satırı', 'Bitiş satırı']];
   items.forEach(({ p, it, ev }) => s1.push([p.prog, p.file, it.item, it.desc, 'T' + tkey(it), it.radius, n4(it.zMin), n4(it.zMax), n4(it.xMin), n4(it.xMax),
-    ev.filter(x => x.r.kind === 'ac').length, ev.filter(x => x.r.kind === 'rf').length, ev.filter(x => x.r.afterCut).map(x => KTXT[x.r.kind] + ': ' + x.r.text).join(' | '), it.startLine, it.endLine]));
+    ...RK.map(k => ev.filter(x => x.r.kind === k).length), ev.filter(x => x.r.afterCut).map(x => KTXT[x.r.kind] + ': ' + x.r.text).join(' | '), it.startLine, it.endLine]));
   const j = a => a.map(n4).join(' / ');
   const s2 = [['Program', 'Item', 'Takım', 'Tür', 'Satır', 'Yer', 'Ø (çap)', 'Z / drop', 'Diğer sayılar', 'Mesaj']];
   refs.forEach(({ p, it, r, e }) => s2.push([p.prog, it.item, 'T' + tkey(it), KTXT[r.kind], r.n || r.line, r.afterCut ? 'item sonu' : 'kesim arası',
     e.X.length === 1 ? n4(e.X[0]) : j(e.X), e.Z.length === 1 ? n4(e.Z[0]) : j(e.Z), j(e.O), r.text]));
-  return [{ name: 'Ref-Item Özeti', rows: s1, widths: [22, 22, 8, 24, 9, 8, 13, 13, 14, 14, 10, 7, 60, 14, 12] }, { name: 'Referans-AfterCut', rows: s2, widths: [22, 8, 9, 11, 9, 12, 14, 18, 14, 70] }];
+  return [{ name: 'Ref-Item Özeti', rows: s1, widths: [22, 22, 8, 24, 9, 8, 13, 13, 14, 14, 11, 11, 12, 7, 60, 14, 12] }, { name: 'Referans-AfterCut', rows: s2, widths: [22, 8, 9, 11, 9, 12, 14, 18, 14, 70] }];
 }
 
 // ---------------- Excel ----------------
