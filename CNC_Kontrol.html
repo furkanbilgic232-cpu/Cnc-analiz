@@ -157,6 +157,12 @@
   .pitems .pi span:hover { color:var(--acc); }
   .pitems .pi .tl { margin-left:auto; color:var(--mute); font-size:11px; }
   .pmain { min-width:0; }
+  button.sm { padding:3px 10px; font-size:12px; }
+  button.sm.on { background:var(--acc); color:#fff; }
+  .mgrid { display:grid; grid-template-columns: 1fr 108px; gap:4px 6px; align-items:center; font-size:12px; }
+  .mgrid select, .mgrid input { font:inherit; font-size:12px; width:100%; border:1px solid var(--line); border-radius:5px; padding:2px 4px; }
+  .mlayers { max-height:160px; overflow:auto; }
+  .mlayers label.op { align-items:center; }
   .ptool { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px; }
   .ptool button { padding:4px 12px; font-size:13px; }
   .ptool input[type=range] { flex:1; min-width:160px; }
@@ -178,7 +184,7 @@
 </header>
 <main>
   <div class="card">
-    <div id="drop"><b>CNC programlarını buraya sürükle</b> ya da tıklayıp seç (.nc, .txt, .mpf, uzantısız… birden çok dosya olur)</div>
+    <div id="drop"><b>CNC programlarını buraya sürükle</b> ya da tıklayıp seç (.nc, .txt, .mpf, uzantısız… birden çok dosya olur · 2D model için .dxf)</div>
     <input type="file" id="fi" multiple style="display:none">
     <textarea id="ta" placeholder="…veya program metnini buraya yapıştır" style="height:70px"></textarea>
     <div class="row">
@@ -324,6 +330,30 @@
         <label class="op"><input type="checkbox" id="pFx"> X yönünü ters çevir</label>
         <label class="op"><input type="checkbox" id="pFz"> Z yönünü ters çevir</label>
         <div class="row" style="margin:2px 0 4px"><button id="pRotL" class="ghost" style="padding:3px 10px;font-size:12px" title="Saat yönünün tersine 90°">⟲ 90°</button><button id="pRotR" class="ghost" style="padding:3px 10px;font-size:12px" title="Saat yönünde 90°">⟳ 90°</button><span id="pOriTxt" class="dim" style="font-size:12px"></span></div>
+        <div class="ptitle">Model (2D DXF)</div>
+        <div class="row" style="margin:0 0 6px"><button id="pDxfBtn" class="ghost sm">DXF yükle</button><button id="pDxfClr" class="ghost sm" disabled>Kaldır</button></div>
+        <input type="file" id="pDxfFi" accept=".dxf,.DXF" style="display:none">
+        <div id="pDxfInfo" class="note" style="margin:0 0 6px"></div>
+        <div id="pDxfSet" style="display:none">
+          <label class="op"><input type="checkbox" id="pModel" checked> Modeli göster</label>
+          <label class="op"><input type="checkbox" id="mGray"> Tek renk (gri)</label>
+          <div class="mgrid">
+            <span>Z+ yönü (DXF'te)</span><select id="mZ"><option value="R">sağa →</option><option value="L">sola ←</option><option value="U">yukarı ↑</option><option value="D">aşağı ↓</option></select>
+            <span>X+ yönü (DXF'te)</span><select id="mX"><option value="U">yukarı ↑</option><option value="D">aşağı ↓</option><option value="R">sağa →</option><option value="L">sola ←</option></select>
+            <span>DXF birimi</span><select id="mU"><option value="auto">Otomatik</option><option value="same">Programla aynı</option><option value="inch">inch</option><option value="mm">mm</option></select>
+            <span>Sıfır (DXF x)</span><input id="mOx" type="number" step="any">
+            <span>Sıfır (DXF y)</span><input id="mOy" type="number" step="any">
+          </div>
+          <div class="note" style="margin:6px 0 3px">Çizimde bilinen bir noktayı seç ve o noktanın program değerini yaz:</div>
+          <div class="mgrid">
+            <span>Noktanın Z'si</span><input id="mPz" type="number" step="any" value="0">
+            <span>Noktanın X Ø'ı</span><input id="mPx" type="number" step="any" value="0">
+          </div>
+          <button id="mPick" class="ghost sm" style="margin:6px 0">⌖ Çizimde nokta seç</button>
+          <div id="pDxfWarn" class="warn" style="font-size:12px"></div>
+          <div class="ptitle" style="margin-top:6px">Katmanlar</div>
+          <div id="mLayers" class="mlayers"></div>
+        </div>
         <div class="ptitle">Seçenekler</div>
         <label class="op"><input type="checkbox" id="pArrow"> Yön okları</label>
         <label class="op"><input type="checkbox" id="pPts"> Hareket uç noktaları</label>
@@ -1454,6 +1484,7 @@ function renderPath(){
 }
 // seçili itemlerin hareketlerini program sırasıyla topla
 function pathCollect(refit){
+  if(MD.dxf && mdScale()!==MD.lastScale) mdPlace();
   const prevN=PV.moves.length, atEnd=PV.step>=prevN;
   PV.moves=[];
   allItems().forEach(({p,it})=>{ if(!PV.sel.has(it._id) || !it.path) return; ensureClass(it); it.path.forEach(mv=>PV.moves.push({mv, it, p})); });
@@ -1466,7 +1497,7 @@ function pathCollect(refit){
   if(PV.pin && !PV.moves.some(x=>x.mv===PV.pin.mv)) PV.pin=null;
   PV.hover=null;
   if(refit || !PV.view) PV.view=null;
-  $('cvEmpty').style.display = N ? 'none' : 'flex';
+  $('cvEmpty').style.display = (N || MD.dxf) ? 'none' : 'flex';
   pathInfo();
   pathDraw();
 }
@@ -1481,9 +1512,11 @@ function pathResize(fit){
 function pathFit(){
   if(!PV.w) return;
   let vis=PV.moves.filter(x=>PV.show[x.mv.t]); if(!vis.length) vis=PV.moves;
-  if(!vis.length){ PV.view=null; return; }
+  const mv_=mdVisible();
+  if(!vis.length && !mv_.length){ PV.view=null; return; }
   let z0=Infinity,z1=-Infinity,r0=Infinity,r1=-Infinity;
-  vis.forEach(({mv})=>opts(mv).forEach(([z,r])=>{ if(z<z0)z0=z; if(z>z1)z1=z; if(r<r0)r0=r; if(r>r1)r1=r; }));
+  const add=([z,r])=>{ if(z<z0)z0=z; if(z>z1)z1=z; if(r<r0)r0=r; if(r>r1)r1=r; };
+  vis.forEach(({mv})=>opts(mv).forEach(add)); mv_.forEach(p=>mopts(p).forEach(add));
   const dz=Math.max(z1-z0,1e-3), dr=Math.max(r1-r0,1e-3), pad=50;
   let sc=Math.min((PV.w-2*pad)/dz, (PV.h-2*pad)/dr); if(!isFinite(sc)||sc<=0) sc=100;
   PV.view={ sc, ox: PV.w/2 - (z0+z1)/2*sc, oy: PV.h/2 + (r0+r1)/2*sc };
@@ -1516,6 +1549,8 @@ function pathDraw(){
   const line=(horiz)=>{ ctx.beginPath(); if(horiz){ ctx.moveTo(0,SY(0)); ctx.lineTo(W,SY(0)); } else { ctx.moveTo(SX(0),0); ctx.lineTo(SX(0),H); } ctx.stroke(); };
   ctx.strokeStyle='#5b6574'; ctx.setLineDash([12,4,2,4]); line(!o.swap);
   ctx.setLineDash([]); ctx.strokeStyle='#b7c0cc'; line(o.swap);
+  // model (DXF)
+  mdDraw(ctx, SX, SY);
   // hareketler
   const lim=Math.min(PV.step, PV.moves.length), dim=$('pDim').checked;
   const poly=(mv)=>{ const p=opts(mv); ctx.moveTo(SX(p[0][0]),SY(p[0][1])); for(let i=1;i<p.length;i++) ctx.lineTo(SX(p[i][0]),SY(p[i][1])); };
@@ -1619,18 +1654,297 @@ function pathPlay(){
     if(d.moved){ PV.view.ox=d.ox+mx-d.mx; PV.view.oy=d.oy+my-d.my; pathDraw(); } });
   let raf=0;
   cv.addEventListener('mousemove',e=>{ const [mx,my]=pos(e);
-    if(PV.view){ const [z,r]=fromHV((mx-PV.view.ox)/PV.view.sc, (PV.view.oy-my)/PV.view.sc); $('pCoord').textContent=`X Ø${fc(2*r)}  Z${fc(z)}`; }
+    if(PV.view){ const [z,r]=fromHV((mx-PV.view.ox)/PV.view.sc, (PV.view.oy-my)/PV.view.sc); $('pCoord').textContent=`X Ø${fc(2*r)}  Z${fc(z)}` + (MD.dxf && MD.xf && MD.xf.ok ? (q=>`   (DXF ${q[0].toFixed(4)}, ${q[1].toFixed(4)})`)(MD.xf.toD(z,r)) : ''); }
     if(PV.drag && PV.drag.moved) return;
     if(raf) return; raf=requestAnimationFrame(()=>{ raf=0; const h=pathHit(mx,my); if(h!==PV.hover){ PV.hover=h; pathInfo(); pathDraw(); } }); });
   cv.addEventListener('mouseleave',()=>{ $('pCoord').textContent=''; if(PV.hover){ PV.hover=null; pathInfo(); pathDraw(); } });
-  cv.addEventListener('click',e=>{ if(PV.drag && PV.drag.moved) return; const [mx,my]=pos(e); PV.pin=pathHit(mx,my); pathInfo(); pathDraw(); });
+  cv.addEventListener('click',e=>{ if(PV.drag && PV.drag.moved) return; const [mx,my]=pos(e); if(MD.pick && MD.dxf && PV.view){ mdPickAt(mx,my); return; } PV.pin=pathHit(mx,my); pathInfo(); pathDraw(); });
   cv.addEventListener('dblclick',()=>{ PV.view=null; pathDraw(); });
   if(window.ResizeObserver) new ResizeObserver(()=>pathResize(true)).observe($('cvWrap'));
   window.addEventListener('resize',()=>pathResize(true));
 })();
 
+// ================= DXF reader + collision check (pure functions, no DOM) =================
+// Program space: (z, r)  z = program Z, r = program X / 2 (radius).  DXF space: drawing x, y.
+
+function parseDxf(text) {
+  const L = text.split(/\r\n|\r|\n/);
+  const P = [];
+  for (let i = 0; i + 1 < L.length; i += 2) {
+    const c = parseInt(L[i].trim(), 10);
+    if (isNaN(c)) { i--; continue; }
+    P.push([c, L[i + 1].trim()]);
+  }
+  let insunits = 0, section = null, k = 0;
+  const blocks = {}, ents = [];
+  let curBlock = null;
+  // read header + split entity records
+  while (k < P.length) {
+    const [c, v] = P[k];
+    if (c === 0 && v === 'SECTION') { section = (P[k + 1] || [])[1]; k += 2; continue; }
+    if (c === 0 && v === 'ENDSEC') { section = null; k++; continue; }
+    if (section === 'HEADER') {
+      if (c === 9 && v === '$INSUNITS') { const n = P[k + 1]; if (n && n[0] === 70) insunits = parseInt(n[1], 10); }
+      k++; continue;
+    }
+    if ((section === 'ENTITIES' || section === 'BLOCKS') && c === 0) {
+      const rec = { type: v, g: [] };
+      k++;
+      while (k < P.length && P[k][0] !== 0) { rec.g.push(P[k]); k++; }
+      if (section === 'BLOCKS') {
+        if (v === 'BLOCK') { curBlock = { name: val(rec, 2), bx: num(rec, 10), by: num(rec, 20), ents: [] }; blocks[curBlock.name] = curBlock; }
+        else if (v === 'ENDBLK') curBlock = null;
+        else if (curBlock) curBlock.ents.push(rec);
+      } else ents.push(rec);
+      continue;
+    }
+    k++;
+  }
+  // attach VERTEX records to POLYLINE
+  function group(list) {
+    const out = [];
+    let pl = null;
+    list.forEach(function (r) {
+      if (r.type === 'POLYLINE') { pl = r; r.verts = []; out.push(r); }
+      else if (r.type === 'VERTEX') { if (pl) pl.verts.push(r); }
+      else if (r.type === 'SEQEND') pl = null;
+      else out.push(r);
+    });
+    return out;
+  }
+  Object.keys(blocks).forEach(function (n) { blocks[n].ents = group(blocks[n].ents); });
+  const top = group(ents);
+
+  const paths = [];   // {layer, pts:[[x,y]...], closed, type}
+  const points = [];  // POINT entities {layer, x, y}
+  const arcs = [];    // true arcs {layer, full, p:[start, mid, end]} (for finding a tool's nose radius)
+  const tol = insunits === 4 ? 0.001 : insunits === 1 ? 0.00004 : 0.0001;
+  let curColor = 256;
+  function emit(layer, pts, closed, type, M) {
+    if (pts.length < 2) return;
+    const key = (curColor === 256 || curColor <= 0) ? layer : layer + '|' + curColor;
+    paths.push({ layer: layer, color: curColor, key: key, closed: closed, type: type, pts: pts.map(function (p) { return M(p[0], p[1]); }) });
+  }
+  function walk(list, M, inheritLayer, depth, inheritColor) {
+    list.forEach(function (r) {
+      let layer = val(r, 8) || '0';
+      if (layer === '0' && inheritLayer) layer = inheritLayer;
+      let col = Math.round(num(r, 62, 256));
+      if (col === 0) col = inheritColor != null ? inheritColor : 256;
+      curColor = col;
+      const ocs = num(r, 230, 1) < 0 ? function (x, y) { return M(-x, y); } : M;
+      const t = r.type;
+      if (t === 'POINT') { const q = M(num(r, 10), num(r, 20)); points.push({ layer: layer, x: q[0], y: q[1] }); }
+      else if (t === 'LINE') emit(layer, [[num(r, 10), num(r, 20)], [num(r, 11), num(r, 21)]], false, t, M);
+      else if (t === 'ARC' || t === 'CIRCLE') {
+        const cx = num(r, 10), cy = num(r, 20), R = num(r, 40);
+        let a0 = 0, a1 = 360;
+        if (t === 'ARC') { a0 = num(r, 50); a1 = num(r, 51); while (a1 <= a0) a1 += 360; }
+        const ap = arcPts(cx, cy, R, a0 * Math.PI / 180, (a1 - a0) * Math.PI / 180, tol), L = ap.length - 1;
+        emit(layer, ap, t === 'CIRCLE', t, ocs);
+        const sel = t === 'CIRCLE' ? [0, L >> 2, L >> 1] : [0, L >> 1, L];
+        if (L >= 2) arcs.push({ layer: layer, full: t === 'CIRCLE', p: sel.map(i => ocs(ap[i][0], ap[i][1])) });
+      } else if (t === 'LWPOLYLINE') {
+        const v = []; let last = null;
+        r.g.forEach(function (g) {
+          if (g[0] === 10) { last = { x: +g[1], y: 0, b: 0 }; v.push(last); }
+          else if (g[0] === 20 && last) last.y = +g[1];
+          else if (g[0] === 42 && last) last.b = +g[1];
+        });
+        const closed = (num(r, 70) & 1) === 1;
+        emit(layer, bulgePts(v, closed, tol, (a, m, b) => arcs.push({ layer: layer, full: false, p: [ocs(a[0], a[1]), ocs(m[0], m[1]), ocs(b[0], b[1])] })), closed, t, ocs);
+      } else if (t === 'POLYLINE') {
+        const fl = num(r, 70);
+        if (fl & (16 | 64)) return;   // 3D mesh / polyface
+        const v = r.verts.filter(function (q) { return !(num(q, 70) & 16); })
+          .map(function (q) { return { x: num(q, 10), y: num(q, 20), b: num(q, 42) }; });
+        emit(layer, bulgePts(v, (fl & 1) === 1, tol, (a, m, b) => arcs.push({ layer: layer, full: false, p: [ocs(a[0], a[1]), ocs(m[0], m[1]), ocs(b[0], b[1])] })), (fl & 1) === 1, t, ocs);
+      } else if (t === 'ELLIPSE') {
+        const cx = num(r, 10), cy = num(r, 20), mx = num(r, 11), my = num(r, 21), ratio = num(r, 40, 1);
+        let p0 = num(r, 41, 0), p1 = num(r, 42, 2 * Math.PI); while (p1 <= p0) p1 += 2 * Math.PI;
+        const a = Math.hypot(mx, my), rot = Math.atan2(my, mx), n = Math.min(2000, Math.max(16, Math.ceil((p1 - p0) / (2 * Math.acos(Math.max(-1, 1 - tol / Math.max(a, 1e-9)))))));
+        const pts = [];
+        for (let i = 0; i <= n; i++) {
+          const q = p0 + (p1 - p0) * i / n, ex = a * Math.cos(q), ey = a * ratio * Math.sin(q);
+          pts.push([cx + ex * Math.cos(rot) - ey * Math.sin(rot), cy + ex * Math.sin(rot) + ey * Math.cos(rot)]);
+        }
+        emit(layer, pts, Math.abs(p1 - p0 - 2 * Math.PI) < 1e-6, t, M);
+      } else if (t === 'SPLINE') {
+        const fit = [], ctl = []; let lf = null, lc = null;
+        r.g.forEach(function (g) {
+          if (g[0] === 11) { lf = [+g[1], 0]; fit.push(lf); } else if (g[0] === 21 && lf) lf[1] = +g[1];
+          if (g[0] === 10) { lc = [+g[1], 0]; ctl.push(lc); } else if (g[0] === 20 && lc) lc[1] = +g[1];
+        });
+        const deg = num(r, 71, 3), knots = r.g.filter(function (g) { return g[0] === 40; }).map(function (g) { return +g[1]; });
+        let pts = fit.length >= 2 ? fit : ctl;
+        if (ctl.length > deg && knots.length === ctl.length + deg + 1) pts = bspline(ctl, deg, knots, Math.max(50, ctl.length * 20));
+        emit(layer, pts, (num(r, 70) & 1) === 1, t, M);
+      } else if (t === 'INSERT' && depth < 8) {
+        const b = blocks[val(r, 2)];
+        if (!b) return;
+        const ix = num(r, 10), iy = num(r, 20), sx = num(r, 41, 1), sy = num(r, 42, 1), rot = num(r, 50) * Math.PI / 180;
+        const cs = Math.cos(rot), sn = Math.sin(rot);
+        const ocsI = num(r, 230, 1) < 0;
+        const MI = function (x, y) {
+          const lx = (x - b.bx) * sx, ly = (y - b.by) * sy;
+          let wx = ix + lx * cs - ly * sn; const wy = iy + lx * sn + ly * cs;
+          if (ocsI) wx = -wx;
+          return M(wx, wy);
+        };
+        walk(b.ents, MI, layer, depth + 1, col);
+      }
+    });
+  }
+  walk(top, function (x, y) { return [x, y]; }, null, 0, null);
+  const layers = {};
+  paths.forEach(function (p) { layers[p.key] = (layers[p.key] || 0) + 1; });
+  return { paths: paths, layers: layers, insunits: insunits, points: points, arcs: arcs };
+
+  function val(r, c) { for (let i = 0; i < r.g.length; i++) if (r.g[i][0] === c) return r.g[i][1]; return null; }
+  function num(r, c, d) { const v = val(r, c); return v == null ? (d || 0) : parseFloat(v); }
+}
+
+function arcPts(cx, cy, R, a0, sweep, tol) {
+  const n = Math.min(2000, Math.max(2, Math.ceil(Math.abs(sweep) / (2 * Math.acos(Math.max(-1, 1 - tol / Math.max(R, 1e-9)))))));
+  const out = [];
+  for (let i = 0; i <= n; i++) { const a = a0 + sweep * i / n; out.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]); }
+  return out;
+}
+function bulgePts(v, closed, tol, onArc) {
+  const out = [];
+  const n = v.length;
+  for (let i = 0; i < n; i++) {
+    const p = v[i], q = v[(i + 1) % n];
+    out.push([p.x, p.y]);
+    if (i === n - 1 && !closed) break;
+    if (Math.abs(p.b) > 1e-9) {
+      const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy);
+      if (d < 1e-12) continue;
+      const th = 4 * Math.atan(p.b), R = d * (1 + p.b * p.b) / (4 * Math.abs(p.b));
+      const h = (d / 2) * (1 - p.b * p.b) / (2 * p.b);
+      const cx = (p.x + q.x) / 2 - dy / d * h, cy = (p.y + q.y) / 2 + dx / d * h;
+      const a = arcPts(cx, cy, R, Math.atan2(p.y - cy, p.x - cx), th, tol);
+      for (let j = 1; j < a.length - 1; j++) out.push(a[j]);
+      if (onArc && a.length > 2) onArc([p.x, p.y], a[(a.length - 1) >> 1], [q.x, q.y]);
+    }
+  }
+  if (closed && out.length > 2) out.push(out[0].slice());
+  return out;
+}
+function bspline(ctl, deg, U, n) {
+  const out = [], u0 = U[deg], u1 = U[U.length - deg - 1];
+  for (let s = 0; s <= n; s++) {
+    const u = Math.min(u0 + (u1 - u0) * s / n, u1 - 1e-12);
+    let k = deg; while (k < U.length - deg - 2 && u >= U[k + 1]) k++;
+    const d = []; for (let j = 0; j <= deg; j++) d.push(ctl[k - deg + j].slice());
+    for (let r = 1; r <= deg; r++) for (let j = deg; j >= r; j--) {
+      const i = k - deg + j, den = U[i + deg - r + 1] - U[i], a = den === 0 ? 0 : (u - U[i]) / den;
+      d[j] = [(1 - a) * d[j - 1][0] + a * d[j][0], (1 - a) * d[j - 1][1] + a * d[j][1]];
+    }
+    out.push(d[deg]);
+  }
+  return out;
+}
+
+// ---- placement: program (z, r) <-> DXF (x, y) ----
+// cfg: {ox, oy, zDir:'R'|'L'|'U'|'D', xDir:'R'|'L'|'U'|'D', scale}  scale = DXF units per program unit
+const DIRV = { R: [1, 0], L: [-1, 0], U: [0, 1], D: [0, -1] };
+function makeXf(cfg) {
+  const zd = DIRV[cfg.zDir] || DIRV.R, xd = DIRV[cfg.xDir] || DIRV.U, s = cfg.scale || 1;
+  const det = zd[0] * xd[1] - zd[1] * xd[0];
+  return {
+    ok: det !== 0,
+    flip: det < 0,
+    toD: function (z, r) { return [cfg.ox + s * (z * zd[0] + r * xd[0]), cfg.oy + s * (z * zd[1] + r * xd[1])]; },
+    toP: function (x, y) { const u = (x - cfg.ox) / s, v = (y - cfg.oy) / s; return [u * zd[0] + v * zd[1], u * xd[0] + v * xd[1]]; }
+  };
+}
+
+// ======================================================================
+//  2D model (DXF) – takım yolunun arkasında gösterilir
+//  Program uzayı (z, r): z = program Z, r = X/2.  DXF uzayı: çizim x, y.
+// ======================================================================
+const MD = { dxf:null, name:'', paths:[], hide:new Set(), cfg:{ zDir:'R', xDir:'U', unit:'auto', ox:0, oy:0, pz:0, px:0 }, pick:false, xf:null };
+try { Object.assign(MD.cfg, JSON.parse(localStorage.getItem('cncModelYer')||'{}')); } catch(e) {}
+const ACI = {1:'#d32f2f',2:'#b59a00',3:'#2e7d32',4:'#00838f',5:'#1565c0',6:'#8e24aa'};
+function mdUnit(){ const c=MD.cfg.unit; if(c!=='auto') return c; return MD.dxf && MD.dxf.insunits===4 ? 'mm' : MD.dxf && MD.dxf.insunits===1 ? 'inch' : 'same'; }
+function mdScale(){ const du=mdUnit(), pu=unit(); if(du==='same'||du===pu) return 1; return du==='mm' ? 25.4 : 1/25.4; }   // DXF birimi / program birimi
+function mdSave(){ try{ localStorage.setItem('cncModelYer', JSON.stringify(MD.cfg)); }catch(e){} }
+function mdPlace(){
+  if(!MD.dxf) return;
+  const c=MD.cfg; MD.lastScale=mdScale(); MD.xf=makeXf({ ox:+c.ox||0, oy:+c.oy||0, zDir:c.zDir, xDir:c.xDir, scale:mdScale() });
+  MD.paths.forEach(p=>{ p.pts = MD.xf.ok ? p.dpts.map(q=>MD.xf.toP(q[0],q[1])) : []; p._ok=null; });
+  $('pDxfWarn').textContent = MD.xf.ok ? '' : 'Z ve X yönü aynı eksende olamaz.';
+}
+function mopts(p){ if(p._ok!==PV.o.key){ p._op=p.pts.map(q=>toHV(q[0],q[1])); p._ok=PV.o.key; } return p._op; }
+function mdVisible(){ return MD.dxf && $('pModel').checked ? MD.paths.filter(p=>!MD.hide.has(p.key) && p.pts.length) : []; }
+function loadModel(name, text){
+  let d;
+  try { d=parseDxf(text); } catch(e){ alert('DXF okunamadı: '+e.message); return; }
+  if(!d.paths.length){ alert("DXF içinde çizgi/yay bulunamadı. AutoCAD'de SAVEAS → AutoCAD DXF (ASCII) ile kaydettiğinden emin ol."); return; }
+  MD.dxf=d; MD.name=name; MD.hide=new Set();
+  MD.paths=d.paths.map(p=>({ key:p.key, color:p.color, closed:p.closed, dpts:p.pts }));
+  // ilk yüklemede sıfır noktası yoksa çizimin sol-alt köşesi
+  if(!localStorage.getItem('cncModelYer')){ let x0=Infinity,y0=Infinity; MD.paths.forEach(p=>p.dpts.forEach(q=>{ if(q[0]<x0)x0=q[0]; if(q[1]<y0)y0=q[1]; })); MD.cfg.ox=x0; MD.cfg.oy=y0; }
+  mdPlace(); mdUi(); PV.view=null;
+  showTab('path'); pathCollect(false);
+}
+function mdUi(){
+  const has=!!MD.dxf, c=MD.cfg;
+  $('pDxfClr').disabled=!has; $('pDxfSet').style.display=has?'':'none';
+  if(!has){ $('pDxfInfo').innerHTML='Parça / fikstür çizimini <b>DXF</b> olarak yükle (AutoCAD: SAVEAS → DXF). Yukarıdaki kutuya ya da çizim alanına da sürükleyebilirsin.'; return; }
+  const n=MD.paths.length, du=MD.dxf.insunits===1?'inch':MD.dxf.insunits===4?'mm':'belirtilmemiş';
+  $('pDxfInfo').innerHTML=`<span class="file">${xesc(MD.name)}</span> · ${n} çizgi/yay · birim: ${du}`;
+  $('mZ').value=c.zDir; $('mX').value=c.xDir; $('mU').value=c.unit; $('mOx').value=+(+c.ox).toFixed(5); $('mOy').value=+(+c.oy).toFixed(5);
+  $('mPz').value=c.pz; $('mPx').value=c.px;
+  const keys=Object.keys(MD.dxf.layers).sort();
+  $('mLayers').innerHTML = keys.map(k=>{ const [l,col]=k.split('|'); const sw=ACI[col]||'#3b4656';
+    return `<label class="op"><input type="checkbox" data-ml="${xesc(k)}"${MD.hide.has(k)?'':' checked'}><i style="display:inline-block;width:14px;height:3px;background:${sw};margin-top:8px"></i>${xesc(l)}${col?` <span class="dim">renk ${col}</span>`:''} <span class="dim" style="margin-left:auto">${MD.dxf.layers[k]}</span></label>`; }).join('');
+}
+// seçilen DXF noktası programda (Z = pz, X Ø = px) olacak şekilde sıfır noktasını hesapla
+function mdSetOrigin(dx, dy){
+  const c=MD.cfg, s=mdScale(), zd=DIRV[c.zDir], xd=DIRV[c.xDir], z=+c.pz||0, r=(+c.px||0)/2;
+  c.ox = dx - s*(z*zd[0] + r*xd[0]); c.oy = dy - s*(z*zd[1] + r*xd[1]);
+  mdSave(); mdPlace(); mdUi(); PV.view=null; pathDraw();
+}
+function mdPickAt(mx, my){
+  // en yakın çizim köşesi (20 px içinde), yoksa imlecin olduğu yer
+  const {sc,ox,oy}=PV.view; let best=null, bd=20*20;
+  mdVisible().forEach(p=>{ const q=mopts(p); q.forEach((h,i)=>{ const dx=ox+h[0]*sc-mx, dy=oy-h[1]*sc-my, d=dx*dx+dy*dy; if(d<bd){ bd=d; best=p.dpts[i]; } }); });
+  if(!best){ const [z,r]=fromHV((mx-ox)/sc, (oy-my)/sc); best=MD.xf.toD(z,r); }
+  MD.pick=false; $('mPick').classList.remove('on'); $('cv').style.cursor='';
+  mdSetOrigin(best[0], best[1]);
+}
+function mdDraw(ctx, SX, SY){
+  const vis=mdVisible(); if(!vis.length) return;
+  const gray=$('mGray').checked;
+  ctx.setLineDash([]); ctx.lineWidth=1.3; ctx.globalAlpha=.85;
+  const groups={}; vis.forEach(p=>{ const c=gray?'#3b4656':(ACI[p.color]||'#3b4656'); (groups[c]=groups[c]||[]).push(p); });
+  Object.keys(groups).forEach(c=>{ ctx.strokeStyle=c; ctx.beginPath();
+    groups[c].forEach(p=>{ const q=mopts(p); ctx.moveTo(SX(q[0][0]),SY(q[0][1])); for(let i=1;i<q.length;i++) ctx.lineTo(SX(q[i][0]),SY(q[i][1])); });
+    ctx.stroke(); });
+  ctx.globalAlpha=1;
+}
+(function modelEvents(){
+  $('pDxfBtn').onclick=()=>$('pDxfFi').click();
+  $('pDxfFi').onchange=e=>{ const f=e.target.files[0]; if(f){ const r=new FileReader(); r.onload=()=>loadModel(f.name, r.result); r.readAsText(f); } e.target.value=''; };
+  $('pDxfClr').onclick=()=>{ MD.dxf=null; MD.paths=[]; mdUi(); PV.view=null; pathCollect(false); };
+  const upd=()=>{ const c=MD.cfg; c.zDir=$('mZ').value; c.xDir=$('mX').value; c.unit=$('mU').value;
+    const ox=parseFloat($('mOx').value), oy=parseFloat($('mOy').value); if(isFinite(ox)) c.ox=ox; if(isFinite(oy)) c.oy=oy;
+    mdSave(); mdPlace(); PV.view=null; pathDraw(); };
+  ['mZ','mX','mU','mOx','mOy'].forEach(id=>$(id).addEventListener('change', upd));
+  ['mPz','mPx'].forEach(id=>$(id).addEventListener('change',()=>{ const v=parseFloat($(id).value); MD.cfg[id==='mPz'?'pz':'px']=isFinite(v)?v:0; mdSave(); }));
+  $('mPick').onclick=()=>{ MD.pick=!MD.pick; $('mPick').classList.toggle('on', MD.pick); $('cv').style.cursor=MD.pick?'copy':''; };
+  $('pModel').addEventListener('change', pathDraw); $('mGray').addEventListener('change', pathDraw);
+  $('mLayers').addEventListener('change',e=>{ const k=e.target.dataset.ml; if(k==null) return; if(e.target.checked) MD.hide.delete(k); else MD.hide.add(k); pathDraw(); });
+  const w=$('cvWrap');
+  ['dragenter','dragover'].forEach(ev=>w.addEventListener(ev,e=>{ e.preventDefault(); }));
+  w.addEventListener('drop',e=>{ e.preventDefault(); readFiles(e.dataTransfer.files); });
+  mdUi();
+})();
+
 // ---------------- olaylar ----------------
-function readFiles(list){ [...list].forEach(f=>{ const r=new FileReader(); r.onload=()=>addProgram(f.name, r.result); r.readAsText(f); }); }
+function readFiles(list){ [...list].forEach(f=>{ const r=new FileReader(); r.onload=()=>{ if(/\.dxf$/i.test(f.name)) loadModel(f.name, r.result); else addProgram(f.name, r.result); }; r.readAsText(f); }); }
 const dz=$('drop');
 dz.onclick=()=>$('fi').click();
 $('fi').onchange=e=>{ readFiles(e.target.files); e.target.value=''; };
