@@ -134,12 +134,47 @@
   .kind.fc { background:#fff3e0; color:#b45309; }
   td.mOk { background:#e6f4ea; color:#1d7a3a; font-weight:700; }
   td.mWarn { background:#fff1e0; color:#c25400; font-weight:700; }
+
+  /* 2D takım yolu */
+  :root { --p-cut:#257de0; --p-eng:#18a058; --p-ret:#e5484d; --p-rap:#8a94a3; }
+  .pathwrap { display:grid; grid-template-columns: 250px 1fr; gap:14px; }
+  @media (max-width: 900px) { .pathwrap { grid-template-columns:1fr; } }
+  .pside { font-size:13px; }
+  .ptitle { font-weight:600; font-size:12px; color:var(--mute); text-transform:uppercase; letter-spacing:.03em; margin:10px 0 6px; display:flex; justify-content:space-between; }
+  .ptitle:first-child { margin-top:0; }
+  .plinks { text-transform:none; letter-spacing:0; font-weight:400; }
+  .plinks a { color:var(--acc); text-decoration:none; }
+  label.tg { display:flex; align-items:center; gap:7px; padding:5px 8px; border:1px solid var(--line); border-radius:7px; margin-bottom:5px; cursor:pointer; user-select:none; }
+  label.tg i { width:22px; height:4px; border-radius:2px; display:inline-block; }
+  label.tg i.dash { background:repeating-linear-gradient(90deg, var(--p-rap) 0 5px, transparent 5px 9px); }
+  label.tg .pc { margin-left:auto; font-size:11px; color:var(--mute); font-variant-numeric:tabular-nums; }
+  label.tg:has(input:not(:checked)) { opacity:.5; }
+  label.op { display:flex; gap:7px; align-items:flex-start; font-size:12.5px; margin-bottom:4px; cursor:pointer; }
+  .pitems { max-height:360px; overflow:auto; border:1px solid var(--line); border-radius:7px; }
+  .pitems .pi { display:flex; gap:6px; align-items:center; padding:4px 8px; border-bottom:1px solid #f0f2f5; font-size:12.5px; }
+  .pitems .pi:last-child { border-bottom:none; }
+  .pitems .pi span { cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pitems .pi span:hover { color:var(--acc); }
+  .pitems .pi .tl { margin-left:auto; color:var(--mute); font-size:11px; }
+  .pmain { min-width:0; }
+  .ptool { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px; }
+  .ptool button { padding:4px 12px; font-size:13px; }
+  .ptool input[type=range] { flex:1; min-width:160px; }
+  .pcoord { font:12px Consolas, monospace; color:var(--mute); min-width:190px; text-align:right; }
+  .cvwrap { position:relative; height:560px; border:1px solid var(--line); border-radius:8px; background:#fcfdfe; overflow:hidden; }
+  #cv { width:100%; height:100%; display:block; cursor:crosshair; }
+  #cv.drag { cursor:grabbing; }
+  .cvempty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--mute); pointer-events:none; }
+  .pinfo { margin-top:8px; font-size:12.5px; min-height:38px; border:1px solid var(--line); border-radius:7px; padding:6px 10px; background:#fafbfc; }
+  .pinfo code { font-size:12px; }
+  .pt { display:inline-block; font-size:11px; font-weight:700; border-radius:10px; padding:1px 8px; color:#fff; }
+  tr.psel td { background:var(--acc2); }
 </style>
 </head>
 <body>
 <header>
   <h1>CNC Kontrol</h1>
-  <div class="sub">Torna programını bir kez yükle, üç sekmede kontrol et: <b>Shimset kontrolü</b> (ADJUST … OFFSET W/ … REF mesajları), <b>Kesim süreleri ve takımlar</b> (SFM ve ilerleme değiştirilebilir, süreler yeniden hesaplanır) ve <b>Referanslar / After cut</b> (item sonlarındaki REF ve AFTER CUT mesajları, kesilen min/max Z ve X Ø). Tamamen çevrimdışı çalışır, dosya bilgisayardan çıkmaz.</div>
+  <div class="sub">Torna programını bir kez yükle, dört sekmede kontrol et: <b>Shimset kontrolü</b> (ADJUST … OFFSET W/ … REF mesajları), <b>Kesim süreleri ve takımlar</b> (SFM ve ilerleme değiştirilebilir, süreler yeniden hesaplanır) ve <b>Referanslar / After cut</b> (item sonlarındaki REF ve AFTER CUT mesajları, kesilen min/max Z ve X Ø) ve <b>2D takım yolu</b> (holder'dan bağımsız uç yolu; kesim, engage, retract ve hızlı hareketler ayrı renkte). Tamamen çevrimdışı çalışır, dosya bilgisayardan çıkmaz.</div>
 </header>
 <main>
   <div class="card">
@@ -158,6 +193,7 @@
     <button data-tab="shim" class="on">Shimset kontrolü <span class="cnt" id="cntShim">–</span></button>
     <button data-tab="ana">Kesim süreleri &amp; takımlar <span class="cnt" id="cntAna">–</span></button>
     <button data-tab="ref">Referanslar &amp; After cut <span class="cnt" id="cntRef">–</span></button>
+    <button data-tab="path">2D takım yolu <span class="cnt" id="cntPath">–</span></button>
   </nav>
 
   <!-- ================= SEKME 1: SHIMSET ================= -->
@@ -270,6 +306,53 @@
     </div>
   </div>
   </section>
+
+  <!-- ================= SEKME 4: 2D TAKIM YOLU ================= -->
+  <section class="pane" id="p-path">
+  <div class="card">
+    <h2>2D takım yolu <span class="hint">holder ve uç geometrisinden bağımsız · programlanan uç noktasının yolu · Z sağa, X yukarı (gerçek şekil, X ekseni Ø etiketli)</span></h2>
+    <div class="pathwrap">
+      <aside class="pside">
+        <div class="ptitle">Göster</div>
+        <label class="tg"><input type="checkbox" data-pk="cut" checked><i style="background:var(--p-cut)"></i>Kesim<span class="pc" id="pc-cut"></span></label>
+        <label class="tg"><input type="checkbox" data-pk="eng" checked><i style="background:var(--p-eng)"></i>Engage (giriş)<span class="pc" id="pc-eng"></span></label>
+        <label class="tg"><input type="checkbox" data-pk="ret" checked><i style="background:var(--p-ret)"></i>Retract (çıkış)<span class="pc" id="pc-ret"></span></label>
+        <label class="tg"><input type="checkbox" data-pk="rap" checked><i class="dash"></i>Hızlı G00<span class="pc" id="pc-rap"></span></label>
+        <div class="ptitle">Seçenekler</div>
+        <label class="op"><input type="checkbox" id="pArrow"> Yön okları</label>
+        <label class="op"><input type="checkbox" id="pPts"> Hareket uç noktaları</label>
+        <label class="op"><input type="checkbox" id="pDim"> Gizlenenleri soluk göster</label>
+        <label class="op"><input type="checkbox" id="pLead"> Zincirin ilk / son ilerlemesi her zaman engage / retract</label>
+        <div class="ptitle">Itemler <span class="plinks"><a href="#" id="pAll">Tümü</a> · <a href="#" id="pNone">Hiçbiri</a></span></div>
+        <div id="pItems" class="pitems"><span class="empty">—</span></div>
+        <div class="note" style="margin-top:4px">Kutu = ekle/çıkar · isme tıkla = yalnız o item</div>
+      </aside>
+      <div class="pmain">
+        <div class="ptool">
+          <button id="pFit" class="ghost">Sığdır</button>
+          <button id="pPlay" class="ghost">▶ Oynat</button>
+          <input type="range" id="pStep" min="0" max="0" value="0">
+          <span id="pStepTxt" class="dim"></span>
+          <span id="pCoord" class="pcoord"></span>
+        </div>
+        <div class="cvwrap" id="cvWrap"><canvas id="cv"></canvas><div class="cvempty" id="cvEmpty">Program yükle ve item seç.</div></div>
+        <div id="pInfo" class="pinfo"><span class="dim">Bir hareketin üzerine gel → bilgi · tıkla → sabitle · tekerlek = yakınlaştır · sürükle = kaydır · çift tık = sığdır</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Item bazında yol özeti <span class="hint">satıra tıkla → yalnız o item çizilir</span></h2>
+    <div class="scroll" id="tPath"><span class="empty">Henüz program yüklenmedi.</span></div>
+    <div class="note">
+      <p>Çizim holder / kesici uç şeklini dikkate almaz; programdaki X/Z noktaları (X çap → yarıçap olarak çizilir) ve G02/G03 yayları (R veya I/K) doğrudan çizilir. G28 ve takım değişimi yolu böler.</p>
+      <p><b>Sınıflandırma:</b> G00 = <b>hızlı</b>. İki G00 arasındaki ilerleme hareketleri bir <i>zincir</i> oluşturur.
+      İş mili dönerken G95 (veya G32) hareketleri <b style="color:var(--p-cut)">kesim</b> sayılır; ancak art arda gelen kesim hareketlerinde birden fazla F varsa, en uzun yolu yapan F <i>ana F</i> kabul edilir:
+      ana F'ten önceki farklı F'li hareketler <b style="color:var(--p-eng)">engage</b>, sonrakiler <b style="color:var(--p-ret)">retract</b> olur.
+      G94 (dk başı) ya da iş mili dururken yapılan ilerleme hareketleri, zincirdeki bir sonraki kesimin başlangıcına yaklaşıyorsa <b style="color:var(--p-eng)">engage</b>, uzaklaşıyorsa veya sonrasında kesim yoksa <b style="color:var(--p-ret)">retract</b> sayılır.
+      “Zincirin ilk / son ilerlemesi” seçeneği açıkken (3+ hareketli zincirde) G00'dan sonraki ilk ilerleme engage, G00'dan önceki son ilerleme retract kabul edilir.</p>
+    </div>
+  </div>
+  </section>
 </main>
 <div id="tip"></div>
 <script>
@@ -297,8 +380,8 @@ function parseProgram(text, opts) {
     cur = { item: no, desc: desc, radius: null, material: '', tool: null, offset: null, checkInsert: 0, passes: [], startLine: lineNo, endLine: lineNo, offsetMsg: '',
             toolCalls: 0, toolChanges: 0, g28: 0, m00: 0, m01: 0, dwell: 0, spindleOffFeed: 0, noSpeedCut: 0,
             rpmMin: Infinity, rpmMax: 0, vcMin: Infinity, vcMax: 0, fMin: Infinity, fMax: 0, maxS: 0, css: false, vc: [], moves: [], fLen: {}, sLen: {},
-            xMin: null, xMax: null, zMin: null, zMax: null, lastCutLine: 0, refs: [] };
-    items.push(cur);
+            xMin: null, xMax: null, zMin: null, zMax: null, lastCutLine: 0, refs: [], path: [] };
+    items.push(cur); st.brk = true;
     newPass();
   }
   function ensureItem(lineNo) { if (!cur) startItem('-', '(Item başlığı yok)', lineNo); }
@@ -407,7 +490,7 @@ function parseProgram(text, opts) {
         if (!cur.tool) cur.tool = tool;
         if (off != null && parseInt(off, 10) > 0 && !cur.offset) cur.offset = off;
         cur.toolCalls++;
-        if (tool !== st.tool) cur.toolChanges++;
+        if (tool !== st.tool) { cur.toolChanges++; st.brk = true; }
         st.tool = tool;
       }
     }
@@ -428,7 +511,7 @@ function parseProgram(text, opts) {
       return;
     }
     // G28: referansa dönüş — konum bilinmez hale gelir
-    if (hasG(28)) { if (cur) cur.g28++; if (st.X != null) st.pX = st.X; if (st.Z != null) st.pZ = st.Z; st.X = null; st.Z = null; return; }
+    if (hasG(28)) { st.brk = true; if (cur) cur.g28++; if (st.X != null) st.pX = st.X; if (st.Z != null) st.pZ = st.Z; st.X = null; st.Z = null; return; }
     // G50/G92 X Z: koordinat sistemi tanımı → konum o değer olur
     if (hasG(92) || hasG(50)) {
       if ('X' in words) st.X = parseFloat(words.X);
@@ -459,7 +542,7 @@ function parseProgram(text, opts) {
           const h = Math.sqrt(Math.max(0, aR * aR - chord * chord / 4));
           const nz_ = dr / chord, nr_ = -dz / chord;           // hareket yönünün sağındaki birim normal
           const sgn = (cw ? 1 : -1) * (R < 0 ? -1 : 1);
-          arc = { cz: (st.Z + nz) / 2 + sgn * h * nz_, cr: (r0 + r1) / 2 + sgn * h * nr_, R: aR, sweep: ang };
+          arc = { cz: (st.Z + nz) / 2 + sgn * h * nz_, cr: (r0 + r1) / 2 + sgn * h * nr_, R: aR, sweep: ang, cw: cw };
         }
       }
     } else if (isArc && ('I' in words || 'K' in words)) {   // I yarıçap değeri, K: merkezin başlangıca göre konumu
@@ -470,7 +553,7 @@ function parseProgram(text, opts) {
         let sw = cw ? a0 - a1 : a1 - a0;
         while (sw <= 1e-9) sw += 2 * Math.PI;
         len = aR * sw;
-        arc = { cz: cz, cr: cr, R: aR, sweep: sw };
+        arc = { cz: cz, cr: cr, R: aR, sweep: sw, cw: cw };
       }
     }
     if (arc) arc.a0 = Math.atan2(r0 - arc.cr, st.Z - arc.cz);
@@ -509,6 +592,13 @@ function parseProgram(text, opts) {
           else tmin = st.F > 0 ? len / st.F : 0;
           pass.idleLen += len; pass.idleTime += tmin;
         }
+      }
+      // 2D takım yolu kaydı (holder'dan bağımsız, programlanan uç noktası)
+      // k: r = G00, c = kesme (G95/G32 + iş mili dönüyor), f = diğer ilerleme (G94 / iş mili duruk)
+      if (cur) {
+        const k = st.mode === 'G00' ? 'r' : ((st.feedMode === 'G95' || st.mode === 'G32') && st.spindle ? 'c' : 'f');
+        cur.path.push({ x0: st.X, z0: st.Z, x1: nx, z1: nz, k: k, len: len, F: st.F, fm: st.feedMode, mode: st.mode, arc: arc, line: lineNo, n: nLabel, brk: !!st.brk });
+        st.brk = false;
       }
     }
     st.X = nx; st.Z = nz;
@@ -974,7 +1064,7 @@ function render(){
   const has=programs.length>0;
   $('bXls').disabled = !has;
   $('st').innerHTML = has ? `${programs.length} program: ` + programs.map(p=>`<span class="file">${xesc(p.prog)}</span>`).join(', ') : '';
-  renderShim(); renderAna(); renderRef();
+  renderShim(); renderAna(); renderRef(); renderPath();
 }
 function renderAna(){
   const u=unit(), has=programs.length>0;
@@ -1242,12 +1332,274 @@ function anaSheets(){
   ];
 }
 function exportXlsx(){
-  const sh=shimSheets(), an=anaSheets(), rf=refSheets();
-  const blob=buildXlsx([...sh, ...an, ...rf]);
+  const sh=shimSheets(), an=anaSheets(), rf=refSheets(), pt=pathSheets();
+  const blob=buildXlsx([...sh, ...an, ...rf, ...pt]);
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download = (programs.length===1 ? programs[0].prog.replace(/[^\w.-]+/g,'_') : 'CNC') + '_kontrol.xlsx';
   document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},500);
 }
+
+// ======================================================================
+//  2D takım yolu (holder'dan bağımsız): kesim / engage / retract / hızlı
+// ======================================================================
+const PT = {
+  cut: { n:'Kesim',          c:'#257de0' },
+  eng: { n:'Engage',         c:'#18a058' },
+  ret: { n:'Retract',        c:'#e5484d' },
+  rap: { n:'Hızlı (G00)',    c:'#8a94a3' },
+};
+const PORDER = ['rap','cut','ret','eng'];       // çizim sırası (üstte kalan sonda)
+const PV = { show:{cut:true, eng:true, ret:true, rap:true}, sel:new Set(), known:new Set(), moves:[], step:0, view:null,
+             hover:null, pin:null, playing:false, drag:null, w:0, h:0 };
+
+// iki G00 arasındaki ilerleme hareketleri = zincir; her zincir ayrı sınıflandırılır
+function classifyPath(path, lead){
+  path.forEach(m=>{ if(m.k==='r') m.t='rap'; });
+  let i=0;
+  while(i<path.length){
+    if(path[i].k==='r'){ i++; continue; }
+    let j=i+1; while(j<path.length && path[j].k!=='r' && !path[j].brk) j++;
+    classifyChain(path.slice(i,j), lead); i=j;
+  }
+}
+function classifyChain(ch, lead){
+  const isMain = (m, dom) => m.mode==='G32' || m.F===dom;
+  // 1) art arda kesim hareketleri: ana F (en uzun yol) öncesi engage, sonrası retract
+  let a=0;
+  while(a<ch.length){
+    if(ch[a].k!=='c'){ a++; continue; }
+    let b=a; while(b<ch.length && ch[b].k==='c') b++;
+    const run=ch.slice(a,b); run.forEach(m=>m.t='cut');
+    const fl={}; run.forEach(m=>{ if(m.mode!=='G32') fl[m.F]=(fl[m.F]||0)+m.len; });
+    const fk=Object.keys(fl);
+    if(run.length>=2 && fk.length>1){
+      const dom=parseFloat(fk.reduce((x,y)=>fl[x]>=fl[y]?x:y));
+      let f=0; while(f<run.length && !isMain(run[f],dom)) f++;
+      let l=run.length-1; while(l>=0 && !isMain(run[l],dom)) l--;
+      for(let k=0;k<f;k++) run[k].t='eng';
+      for(let k=l+1;k<run.length;k++) run[k].t='ret';
+    }
+    a=b;
+  }
+  // 2) kesim olmayan ilerlemeler (G94 / iş mili duruk): sonraki kesimin başına yaklaşıyorsa engage
+  ch.forEach((m,idx)=>{
+    if(m.k!=='f') return;
+    let nx=null; for(let q=idx+1;q<ch.length;q++) if(ch[q].k==='c'){ nx=ch[q]; break; }
+    if(!nx){ m.t='ret'; return; }
+    const d0=Math.hypot(m.z0-nx.z0, (m.x0-nx.x0)/2), d1=Math.hypot(m.z1-nx.z0, (m.x1-nx.x0)/2);
+    m.t = d1 < d0-1e-9 ? 'eng' : 'ret';
+  });
+  // 3) isteğe bağlı: zincirin ilk hareketi engage, son hareketi retract
+  if(lead && ch.length>=3){ if(ch[0].t==='cut') ch[0].t='eng'; if(ch[ch.length-1].t==='cut') ch[ch.length-1].t='ret'; }
+}
+// dünya koordinatında çizim noktaları [z, r] (r = X/2); yaylar 5°'lik adımlarla
+function movePts(m){
+  if(m.pts) return m.pts;
+  const A=m.arc;
+  if(!A) return m.pts=[[m.z0, m.x0/2],[m.z1, m.x1/2]];
+  const n=Math.max(4, Math.ceil(A.sweep/(Math.PI/36))), pts=[];
+  for(let i=0;i<=n;i++){ const a=A.a0 + (A.cw?-1:1)*A.sweep*i/n; pts.push([A.cz+A.R*Math.cos(a), A.cr+A.R*Math.sin(a)]); }
+  pts[0]=[m.z0, m.x0/2]; pts[n]=[m.z1, m.x1/2];
+  return m.pts=pts;
+}
+function pathLead(){ return $('pLead').checked; }
+function ensureClass(it){ const L=pathLead(); if(it._pc!==L){ classifyPath(it.path, L); it._pc=L; } }
+function pathStats(it){
+  ensureClass(it);
+  const o={}; Object.keys(PT).forEach(k=>o[k]={n:0,len:0});
+  it.path.forEach(m=>{ o[m.t].n++; o[m.t].len+=m.len; });
+  return o;
+}
+function fc(v){ return v==null ? '—' : (unit()==='mm' ? v.toFixed(3) : v.toFixed(4)); }
+function ptBadge(t){ return `<span class="pt" style="background:${PT[t].c}">${PT[t].n}</span>`; }
+
+function renderPath(){
+  const list=allItems().filter(({it})=>it.path && it.path.length);
+  const ids=new Set(list.map(({it})=>it._id));
+  if(!programs.length){ PV.sel.clear(); PV.known.clear(); }
+  list.forEach(({it})=>{ if(!PV.known.has(it._id)){ PV.known.add(it._id); PV.sel.add(it._id); } });
+  [...PV.sel].forEach(id=>{ if(!ids.has(id)) PV.sel.delete(id); });
+  $('cntPath').textContent = programs.length ? list.length : '–';
+  // item listesi
+  $('pItems').innerHTML = list.length ? list.map(({p,it})=>`<div class="pi"><input type="checkbox" data-pid="${it._id}"${PV.sel.has(it._id)?' checked':''}>
+    <span data-solo="${it._id}" title="${xesc(p.prog)} · satır ${it.startLine}–${it.endLine}"><b>${xesc(it.item)}</b> ${xesc(it.desc)}</span><span class="tl">T${xesc(tkey(it))}</span></div>`).join('')
+    : '<span class="empty" style="display:block;padding:6px 8px">—</span>';
+  // özet tablo
+  if(!list.length){ $('tPath').innerHTML='<span class="empty">'+(programs.length?'Çizilecek hareket bulunamadı.':'Henüz program yüklenmedi.')+'</span>'; }
+  else {
+    const u=unit(), tot={}; Object.keys(PT).forEach(k=>tot[k]={n:0,len:0});
+    let h=`<table><thead><tr><th>Program</th><th>Item</th><th>Açıklama</th><th>Takım</th>${['cut','eng','ret','rap'].map((k,i)=>`<th class="n${i?'':' sep'}" style="color:${PT[k].c}">${PT[k].n} adet</th><th class="n" style="color:${PT[k].c}">${PT[k].n} yol (${u})</th>`).join('')}<th class="n">Satır</th></tr></thead><tbody>`;
+    list.forEach(({p,it})=>{ const s=pathStats(it); Object.keys(PT).forEach(k=>{ tot[k].n+=s[k].n; tot[k].len+=s[k].len; });
+      h+=`<tr class="click${PV.sel.size===1&&PV.sel.has(it._id)?' psel':''}" data-solo="${it._id}"><td>${xesc(p.prog)}</td><td><b>${xesc(it.item)}</b></td><td>${xesc(it.desc)}</td><td>T${xesc(tkey(it))}</td>
+        ${['cut','eng','ret','rap'].map((k,i)=>`<td class="n${i?'':' sep'}">${s[k].n||''}</td><td class="n">${s[k].n?fl(s[k].len):''}</td>`).join('')}<td class="n">${it.startLine}–${it.endLine}</td></tr>`; });
+    h+=`<tr class="tot"><td>TOPLAM</td><td></td><td></td><td></td>${['cut','eng','ret','rap'].map((k,i)=>`<td class="n${i?'':' sep'}">${tot[k].n}</td><td class="n">${fl(tot[k].len)}</td>`).join('')}<td></td></tr>`;
+    $('tPath').innerHTML=h+'</tbody></table>';
+  }
+  pathCollect(false);
+}
+// seçili itemlerin hareketlerini program sırasıyla topla
+function pathCollect(refit){
+  const prevN=PV.moves.length, atEnd=PV.step>=prevN;
+  PV.moves=[];
+  allItems().forEach(({p,it})=>{ if(!PV.sel.has(it._id) || !it.path) return; ensureClass(it); it.path.forEach(mv=>PV.moves.push({mv, it, p})); });
+  const N=PV.moves.length;
+  if(atEnd || PV.step>N) PV.step=N;
+  const s=$('pStep'); s.max=N; s.value=PV.step;
+  const cnt={}; Object.keys(PT).forEach(k=>cnt[k]={n:0,len:0});
+  PV.moves.forEach(({mv})=>{ cnt[mv.t].n++; cnt[mv.t].len+=mv.len; });
+  Object.keys(PT).forEach(k=>{ $('pc-'+k).textContent = cnt[k].n ? `${cnt[k].n} · ${fl(cnt[k].len)}` : '0'; });
+  if(PV.pin && !PV.moves.some(x=>x.mv===PV.pin.mv)) PV.pin=null;
+  PV.hover=null;
+  if(refit || !PV.view) PV.view=null;
+  $('cvEmpty').style.display = N ? 'none' : 'flex';
+  pathInfo();
+  pathDraw();
+}
+function pathResize(fit){
+  const w=$('cvWrap'), cv=$('cv'), dpr=window.devicePixelRatio||1;
+  const W=w.clientWidth, H=w.clientHeight; if(!W||!H) return;
+  if(W!==PV.w || H!==PV.h){ cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr);
+    if(PV.view && PV.w){ PV.view.ox += (W-PV.w)/2; PV.view.oy += (H-PV.h)/2; } PV.w=W; PV.h=H; }
+  if(fit && !PV.view) pathFit();
+  pathDraw();
+}
+function pathFit(){
+  if(!PV.w) return;
+  let vis=PV.moves.filter(x=>PV.show[x.mv.t]); if(!vis.length) vis=PV.moves;
+  if(!vis.length){ PV.view=null; return; }
+  let z0=Infinity,z1=-Infinity,r0=Infinity,r1=-Infinity;
+  vis.forEach(({mv})=>movePts(mv).forEach(([z,r])=>{ if(z<z0)z0=z; if(z>z1)z1=z; if(r<r0)r0=r; if(r>r1)r1=r; }));
+  const dz=Math.max(z1-z0,1e-3), dr=Math.max(r1-r0,1e-3), pad=50;
+  let sc=Math.min((PV.w-2*pad)/dz, (PV.h-2*pad)/dr); if(!isFinite(sc)||sc<=0) sc=100;
+  PV.view={ sc, ox: PV.w/2 - (z0+z1)/2*sc, oy: PV.h/2 + (r0+r1)/2*sc };
+}
+function nice(v){ const e=Math.pow(10,Math.floor(Math.log10(v))), f=v/e; return (f<1.5?1:f<3.5?2:f<7.5?5:10)*e; }
+function decs(step){ return Math.max(0, -Math.floor(Math.log10(step)+1e-9)); }
+function pathDraw(){
+  const cv=$('cv'); if(!PV.w || !$('p-path').classList.contains('on')) return;
+  if(!PV.view) pathFit();
+  const ctx=cv.getContext('2d'), dpr=window.devicePixelRatio||1, W=PV.w, H=PV.h;
+  ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+  if(!PV.view) return;
+  const {sc,ox,oy}=PV.view, SX=z=>ox+z*sc, SY=r=>oy-r*sc;
+  // ızgara
+  const sz=nice(90/sc), sd=nice(180/sc), dz=decs(sz), dd=decs(sd);
+  ctx.lineWidth=1; ctx.font='11px Segoe UI, system-ui, sans-serif'; ctx.textBaseline='top';
+  ctx.strokeStyle='#eceff3'; ctx.fillStyle='#8a94a3';
+  ctx.beginPath();
+  for(let z=Math.ceil(-ox/sc/sz)*sz; SX(z)<W; z+=sz){ const x=Math.round(SX(z))+.5; ctx.moveTo(x,0); ctx.lineTo(x,H); }
+  for(let d=Math.floor((oy/sc)*2/sd)*sd; SY(d/2)<H; d-=sd){ const y=Math.round(SY(d/2))+.5; ctx.moveTo(0,y); ctx.lineTo(W,y); }
+  ctx.stroke();
+  ctx.textAlign='center';
+  for(let z=Math.ceil(-ox/sc/sz)*sz; SX(z)<W; z+=sz){ ctx.fillText('Z'+(Math.abs(z)<sz/1e6?0:z).toFixed(dz), SX(z), H-15); }
+  ctx.textAlign='left'; ctx.textBaseline='middle';
+  for(let d=Math.floor((oy/sc)*2/sd)*sd; SY(d/2)<H; d-=sd){ const y=SY(d/2); if(y>10 && y<H-22) ctx.fillText('Ø'+(Math.abs(d)<sd/1e6?0:d).toFixed(dd), 4, y); }
+  // eksen (X0) ve Z0
+  ctx.strokeStyle='#5b6574'; ctx.setLineDash([12,4,2,4]); ctx.beginPath(); ctx.moveTo(0,SY(0)); ctx.lineTo(W,SY(0)); ctx.stroke();
+  ctx.setLineDash([]); ctx.strokeStyle='#b7c0cc'; ctx.beginPath(); ctx.moveTo(SX(0),0); ctx.lineTo(SX(0),H); ctx.stroke();
+  // hareketler
+  const lim=Math.min(PV.step, PV.moves.length), dim=$('pDim').checked;
+  const poly=(mv)=>{ const p=movePts(mv); ctx.moveTo(SX(p[0][0]),SY(p[0][1])); for(let i=1;i<p.length;i++) ctx.lineTo(SX(p[i][0]),SY(p[i][1])); };
+  const style=(t)=>{ ctx.strokeStyle=PT[t].c; ctx.lineWidth = t==='rap'?1.2:(t==='cut'?1.8:2.2); ctx.setLineDash(t==='rap'?[6,5]:[]); };
+  if(dim){ ctx.globalAlpha=.13; PORDER.forEach(t=>{ if(PV.show[t]) return; style(t); ctx.beginPath(); for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(mv.t===t) poly(mv); } ctx.stroke(); }); ctx.globalAlpha=1; }
+  PORDER.forEach(t=>{ if(!PV.show[t]) return; style(t); ctx.beginPath(); for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(mv.t===t) poly(mv); } ctx.stroke(); });
+  ctx.setLineDash([]);
+  // yön okları / uç noktaları
+  const arrows=$('pArrow').checked, pts=$('pPts').checked;
+  if(arrows || pts){
+    for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(!PV.show[mv.t]) continue; const p=movePts(mv);
+      if(pts && mv.t!=='rap'){ ctx.fillStyle=PT[mv.t].c; ctx.fillRect(SX(p[p.length-1][0])-1.5, SY(p[p.length-1][1])-1.5, 3, 3); }
+      if(arrows){ const L=Math.hypot(SX(p[p.length-1][0])-SX(p[0][0]), SY(p[p.length-1][1])-SY(p[0][1])) + (mv.arc?mv.arc.R*mv.arc.sweep*sc*.3:0);
+        if(L<26) continue;
+        let a,b; if(p.length===2){ const m=[(p[0][0]+p[1][0])/2,(p[0][1]+p[1][1])/2]; a=p[0]; b=m; } else { const k=Math.floor(p.length/2); a=p[k-1]; b=p[k]; }
+        const x=SX(b[0]), y=SY(b[1]), ang=Math.atan2(SY(b[1])-SY(a[1]), SX(b[0])-SX(a[0]));
+        ctx.fillStyle=PT[mv.t].c; ctx.beginPath(); ctx.moveTo(x+6*Math.cos(ang), y+6*Math.sin(ang));
+        ctx.lineTo(x+6*Math.cos(ang+2.6), y+6*Math.sin(ang+2.6)); ctx.lineTo(x+6*Math.cos(ang-2.6), y+6*Math.sin(ang-2.6)); ctx.fill(); }
+    }
+  }
+  // vurgulanan hareketler (üzerine gelinen / sabitlenen / oynatmadaki son hareket)
+  const hl=(mv, w)=>{ ctx.setLineDash([]); ctx.lineCap='round'; ctx.strokeStyle='#fff'; ctx.lineWidth=w+4; ctx.beginPath(); poly(mv); ctx.stroke();
+    ctx.strokeStyle=PT[mv.t].c; ctx.lineWidth=w; ctx.beginPath(); poly(mv); ctx.stroke(); ctx.lineCap='butt'; };
+  if(PV.pin && PV.moves.findIndex(x=>x.mv===PV.pin.mv) < lim) hl(PV.pin.mv, 4);
+  if(PV.hover && PV.hover!==PV.pin) hl(PV.hover.mv, 3.5);
+  if(lim>0 && lim<PV.moves.length || PV.playing){ const mv=PV.moves[lim-1] && PV.moves[lim-1].mv;
+    if(mv){ hl(mv, 3.5); const x=SX(mv.z1), y=SY(mv.x1/2); ctx.fillStyle='#1c2430'; ctx.beginPath(); ctx.arc(x,y,4.5,0,7); ctx.fill(); ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.stroke(); } }
+  const cm=PV.moves[lim-1];
+  $('pStepTxt').textContent = PV.moves.length ? (lim<PV.moves.length ? `${lim} / ${PV.moves.length} hareket` + (cm?` · item ${cm.it.item} · ${cm.mv.n||'satır '+cm.mv.line}`:'') : `${PV.moves.length} hareket`) : '';
+}
+function pathHit(mx, my){
+  if(!PV.view) return null;
+  const {sc,ox,oy}=PV.view, lim=Math.min(PV.step, PV.moves.length);
+  let best=null, bd=7*7;
+  for(let i=lim-1;i>=0;i--){ const x=PV.moves[i]; if(!PV.show[x.mv.t]) continue; const p=movePts(x.mv);
+    for(let k=1;k<p.length;k++){ const ax=ox+p[k-1][0]*sc, ay=oy-p[k-1][1]*sc, bx=ox+p[k][0]*sc, by=oy-p[k][1]*sc;
+      const dx=bx-ax, dy=by-ay, L=dx*dx+dy*dy; let t=L?((mx-ax)*dx+(my-ay)*dy)/L:0; t=Math.max(0,Math.min(1,t));
+      const ex=ax+t*dx-mx, ey=ay+t*dy-my, d=ex*ex+ey*ey;
+      if(d<bd - (x.mv.t==='rap'?0:4)){ bd=d; best=x; } } }
+  return best;
+}
+function progLine(p, n){ if(!p.lines) p.lines=p.text.split(/\r?\n/); return (p.lines[n-1]||'').trim(); }
+function pathInfo(){
+  const x=PV.hover||PV.pin, el=$('pInfo');
+  if(!x){ el.innerHTML='<span class="dim">Bir hareketin üzerine gel → bilgi · tıkla → sabitle · tekerlek = yakınlaştır · sürükle = kaydır · çift tık = sığdır</span>'; return; }
+  const {mv,it,p}=x;
+  const mode = mv.mode==='G00' ? 'G00' : `${mv.mode}${mv.mode==='G32'?'':' '+mv.fm} F${mv.F}`;
+  const arc = mv.arc ? ` · yay R${fc(mv.arc.R)} ${mv.arc.cw?'(G02)':'(G03)'}` : '';
+  el.innerHTML = `${ptBadge(mv.t)} <b>${xesc(p.prog)}</b> · item <b>${xesc(it.item)}</b> ${xesc(it.desc)} · T${xesc(tkey(it))} · <b>${xesc(mv.n||'')}</b> satır ${mv.line}${PV.pin===x?' · <span class="dim">sabitlendi (boş yere tıkla → bırak)</span>':''}<br>
+    ${mode}${arc} · <b>X${fc(mv.x0)} Z${fc(mv.z0)}</b> → <b>X${fc(mv.x1)} Z${fc(mv.z1)}</b> · yol ${fc(mv.len)} ${unit()}
+    <code style="margin-left:8px">${xesc(progLine(p, mv.line))}</code>`;
+}
+function pathSheets(){
+  const u=unit(), rows=[['Program','Item','Açıklama','Takım','Kesim adet',`Kesim yol (${u})`,'Engage adet',`Engage yol (${u})`,'Retract adet',`Retract yol (${u})`,'Hızlı adet',`Hızlı yol (${u})`,'Başlangıç satırı','Bitiş satırı']];
+  allItems().forEach(({p,it})=>{ if(!it.path||!it.path.length) return; const s=pathStats(it);
+    rows.push([p.prog, it.item, it.desc, 'T'+tkey(it), s.cut.n, r3(s.cut.len), s.eng.n, r3(s.eng.len), s.ret.n, r3(s.ret.len), s.rap.n, r3(s.rap.len), it.startLine, it.endLine]); });
+  return rows.length>1 ? [{name:'Takım Yolu', rows, widths:[22,8,24,9,11,15,12,16,12,16,11,15,15,12]}] : [];
+}
+function pathPlay(){
+  if(PV.playing){ PV.playing=false; $('pPlay').textContent='▶ Oynat'; pathDraw(); return; }
+  if(!PV.moves.length) return;
+  if(PV.step>=PV.moves.length) PV.step=0;
+  PV.playing=true; $('pPlay').textContent='❚❚ Durdur';
+  const inc=Math.max(1, Math.ceil(PV.moves.length/600));
+  const tick=()=>{ if(!PV.playing) return; PV.step=Math.min(PV.moves.length, PV.step+inc); $('pStep').value=PV.step; pathDraw();
+    if(PV.step>=PV.moves.length){ PV.playing=false; $('pPlay').textContent='▶ Oynat'; pathDraw(); return; }
+    requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}
+(function pathEvents(){
+  const cv=$('cv');
+  document.querySelectorAll('input[data-pk]').forEach(el=>el.addEventListener('change',()=>{ PV.show[el.dataset.pk]=el.checked; PV.hover=null; pathInfo(); pathDraw(); }));
+  ['pArrow','pPts','pDim'].forEach(id=>$(id).addEventListener('change', pathDraw));
+  $('pLead').addEventListener('change', renderPath);
+  $('pFit').onclick=()=>{ PV.view=null; pathDraw(); };
+  $('pPlay').onclick=pathPlay;
+  $('pStep').addEventListener('input',e=>{ PV.playing=false; $('pPlay').textContent='▶ Oynat'; PV.step=parseInt(e.target.value,10)||0; pathDraw(); });
+  const selChanged=(refit)=>{ PV.step=Infinity; PV.pin=null; renderPath(); if(refit){ PV.view=null; pathDraw(); } };
+  $('pAll').onclick=e=>{ e.preventDefault(); allItems().forEach(({it})=>{ if(it.path&&it.path.length) PV.sel.add(it._id); }); selChanged(true); };
+  $('pNone').onclick=e=>{ e.preventDefault(); PV.sel.clear(); selChanged(false); };
+  $('pItems').addEventListener('change',e=>{ const id=e.target.dataset.pid; if(id==null) return; if(e.target.checked) PV.sel.add(id); else PV.sel.delete(id); selChanged(true); });
+  const solo=e=>{ const s=e.target.closest('[data-solo]'); if(!s) return; PV.sel=new Set([s.dataset.solo]); selChanged(true); };
+  $('pItems').addEventListener('click',solo);
+  $('tPath').addEventListener('click',e=>{ solo(e); $('cvWrap').scrollIntoView({behavior:'smooth', block:'center'}); });
+  const pos=e=>{ const r=cv.getBoundingClientRect(); return [e.clientX-r.left, e.clientY-r.top]; };
+  cv.addEventListener('wheel',e=>{ if(!PV.view) return; e.preventDefault(); const [mx,my]=pos(e), f=Math.exp(-e.deltaY*0.0015), v=PV.view;
+    v.ox = mx-(mx-v.ox)*f; v.oy = my-(my-v.oy)*f; v.sc*=f; pathDraw(); }, {passive:false});
+  cv.addEventListener('mousedown',e=>{ if(!PV.view) return; const [mx,my]=pos(e); PV.drag={mx,my,ox:PV.view.ox,oy:PV.view.oy,moved:false}; });
+  window.addEventListener('mouseup',()=>{ if(PV.drag){ setTimeout(()=>{ PV.drag=null; cv.classList.remove('drag'); },0); } });
+  window.addEventListener('mousemove',e=>{ const d=PV.drag; if(!d) return; const [mx,my]=pos(e);
+    if(!d.moved && Math.hypot(mx-d.mx,my-d.my)>3){ d.moved=true; cv.classList.add('drag'); }
+    if(d.moved){ PV.view.ox=d.ox+mx-d.mx; PV.view.oy=d.oy+my-d.my; pathDraw(); } });
+  let raf=0;
+  cv.addEventListener('mousemove',e=>{ const [mx,my]=pos(e);
+    if(PV.view){ const z=(mx-PV.view.ox)/PV.view.sc, r=(PV.view.oy-my)/PV.view.sc; $('pCoord').textContent=`X Ø${fc(2*r)}  Z${fc(z)}`; }
+    if(PV.drag && PV.drag.moved) return;
+    if(raf) return; raf=requestAnimationFrame(()=>{ raf=0; const h=pathHit(mx,my); if(h!==PV.hover){ PV.hover=h; pathInfo(); pathDraw(); } }); });
+  cv.addEventListener('mouseleave',()=>{ $('pCoord').textContent=''; if(PV.hover){ PV.hover=null; pathInfo(); pathDraw(); } });
+  cv.addEventListener('click',e=>{ if(PV.drag && PV.drag.moved) return; const [mx,my]=pos(e); PV.pin=pathHit(mx,my); pathInfo(); pathDraw(); });
+  cv.addEventListener('dblclick',()=>{ PV.view=null; pathDraw(); });
+  if(window.ResizeObserver) new ResizeObserver(()=>pathResize(true)).observe($('cvWrap'));
+  window.addEventListener('resize',()=>pathResize(true));
+})();
 
 // ---------------- olaylar ----------------
 function readFiles(list){ [...list].forEach(f=>{ const r=new FileReader(); r.onload=()=>addProgram(f.name, r.result); r.readAsText(f); }); }
@@ -1265,7 +1617,7 @@ $('shimDef').oninput=reparseShim;
 $('fRef').onchange=renderRef;
 // sekmeler (son açılan sekme hatırlanır)
 function showTab(k){ document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on', b.dataset.tab===k));
-  document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on', p.id==='p-'+k)); try{ localStorage.setItem('cncSekme', k); }catch(e){} }
+  document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on', p.id==='p-'+k)); if(k==='path') pathResize(true); try{ localStorage.setItem('cncSekme', k); }catch(e){} }
 $('tabs').addEventListener('click',e=>{ const b=e.target.closest('button[data-tab]'); if(b) showTab(b.dataset.tab); });
 try{ const k=localStorage.getItem('cncSekme'); if(k && $('p-'+k)) showTab(k); }catch(e){}
 
@@ -1286,7 +1638,7 @@ $('bReset').onclick=()=>{ allItems().forEach(({it})=>{ delete it.ovF; delete it.
 
 // tooltip
 const tip=$('tip');
-document.addEventListener('mousemove',e=>{ const s=e.target.closest && e.target.closest('[data-tip]');
+document.addEventListener('mousemove',e=>{ if(e.target.id==='cv') return; const s=e.target.closest && e.target.closest('[data-tip]');
   if(!s){ tip.style.display='none'; return; }
   const [a,b,c]=s.dataset.tip.split('|'); tip.innerHTML=`<b>${a}</b> · ${b}<br>${c}`; tip.style.display='block';
   const x=Math.min(e.clientX+12, window.innerWidth-tip.offsetWidth-8); tip.style.left=x+'px'; tip.style.top=(e.clientY+14)+'px'; });
