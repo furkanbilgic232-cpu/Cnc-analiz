@@ -310,7 +310,7 @@
   <!-- ================= SEKME 4: 2D TAKIM YOLU ================= -->
   <section class="pane" id="p-path">
   <div class="card">
-    <h2>2D takım yolu <span class="hint">holder ve uç geometrisinden bağımsız · programlanan uç noktasının yolu · Z sağa, X yukarı (gerçek şekil, X ekseni Ø etiketli)</span></h2>
+    <h2>2D takım yolu <span class="hint">holder ve uç geometrisinden bağımsız · programlanan uç noktasının yolu · yön sol panelden ayarlanır (gerçek şekil, X ekseni Ø etiketli)</span></h2>
     <div class="pathwrap">
       <aside class="pside">
         <div class="ptitle">Göster</div>
@@ -318,6 +318,12 @@
         <label class="tg"><input type="checkbox" data-pk="eng" checked><i style="background:var(--p-eng)"></i>Engage (giriş)<span class="pc" id="pc-eng"></span></label>
         <label class="tg"><input type="checkbox" data-pk="ret" checked><i style="background:var(--p-ret)"></i>Retract (çıkış)<span class="pc" id="pc-ret"></span></label>
         <label class="tg"><input type="checkbox" data-pk="rap" checked><i class="dash"></i>Hızlı G00<span class="pc" id="pc-rap"></span></label>
+        <div class="ptitle">Görünüm yönü</div>
+        <label class="op" style="flex-direction:column;gap:3px">Yatay eksen
+          <select id="pSwap"><option value="z">Z yatay, X dikey (yatay torna)</option><option value="x">X yatay, Z dikey (dikey torna)</option></select></label>
+        <label class="op"><input type="checkbox" id="pFx"> X yönünü ters çevir</label>
+        <label class="op"><input type="checkbox" id="pFz"> Z yönünü ters çevir</label>
+        <div class="row" style="margin:2px 0 4px"><button id="pRotL" class="ghost" style="padding:3px 10px;font-size:12px" title="Saat yönünün tersine 90°">⟲ 90°</button><button id="pRotR" class="ghost" style="padding:3px 10px;font-size:12px" title="Saat yönünde 90°">⟳ 90°</button><span id="pOriTxt" class="dim" style="font-size:12px"></span></div>
         <div class="ptitle">Seçenekler</div>
         <label class="op"><input type="checkbox" id="pArrow"> Yön okları</label>
         <label class="op"><input type="checkbox" id="pPts"> Hareket uç noktaları</label>
@@ -1402,6 +1408,15 @@ function movePts(m){
   pts[0]=[m.z0, m.x0/2]; pts[n]=[m.z1, m.x1/2];
   return m.pts=pts;
 }
+// görünüm yönü: swap = X yatay / Z dikey; fx / fz = eksen ters
+function oriRead(){ PV.o={ swap:$('pSwap').value==='x', fx:$('pFx').checked, fz:$('pFz').checked };
+  PV.o.key=(PV.o.swap?1:0)+(PV.o.fx?2:0)+(PV.o.fz?4:0);
+  const o=PV.o, ar=(ax,f,horiz)=>ax+(horiz?(f?' ←':' →'):(f?' ↓':' ↑'));
+  $('pOriTxt').textContent = o.swap ? `${ar('X',o.fx,1)}, ${ar('Z',o.fz,0)}` : `${ar('Z',o.fz,1)}, ${ar('X',o.fx,0)}`;
+  try{ localStorage.setItem('cncYolYon', JSON.stringify({swap:o.swap,fx:o.fx,fz:o.fz})); }catch(e){} }
+function toHV(z,r){ const o=PV.o, a=o.fz?-z:z, b=o.fx?-r:r; return o.swap?[b,a]:[a,b]; }
+function fromHV(h,v){ const o=PV.o, a=o.swap?v:h, b=o.swap?h:v; return [o.fz?-a:a, o.fx?-b:b]; }   // → [z, r]
+function opts(mv){ if(mv._ok!==PV.o.key){ mv._op=movePts(mv).map(q=>toHV(q[0],q[1])); mv._ok=PV.o.key; } return mv._op; }
 function pathLead(){ return $('pLead').checked; }
 function ensureClass(it){ const L=pathLead(); if(it._pc!==L){ classifyPath(it.path, L); it._pc=L; } }
 function pathStats(it){
@@ -1468,7 +1483,7 @@ function pathFit(){
   let vis=PV.moves.filter(x=>PV.show[x.mv.t]); if(!vis.length) vis=PV.moves;
   if(!vis.length){ PV.view=null; return; }
   let z0=Infinity,z1=-Infinity,r0=Infinity,r1=-Infinity;
-  vis.forEach(({mv})=>movePts(mv).forEach(([z,r])=>{ if(z<z0)z0=z; if(z>z1)z1=z; if(r<r0)r0=r; if(r>r1)r1=r; }));
+  vis.forEach(({mv})=>opts(mv).forEach(([z,r])=>{ if(z<z0)z0=z; if(z>z1)z1=z; if(r<r0)r0=r; if(r>r1)r1=r; }));
   const dz=Math.max(z1-z0,1e-3), dr=Math.max(r1-r0,1e-3), pad=50;
   let sc=Math.min((PV.w-2*pad)/dz, (PV.h-2*pad)/dr); if(!isFinite(sc)||sc<=0) sc=100;
   PV.view={ sc, ox: PV.w/2 - (z0+z1)/2*sc, oy: PV.h/2 + (r0+r1)/2*sc };
@@ -1482,24 +1497,28 @@ function pathDraw(){
   ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
   if(!PV.view) return;
   const {sc,ox,oy}=PV.view, SX=z=>ox+z*sc, SY=r=>oy-r*sc;
-  // ızgara
-  const sz=nice(90/sc), sd=nice(180/sc), dz=decs(sz), dd=decs(sd);
-  ctx.lineWidth=1; ctx.font='11px Segoe UI, system-ui, sans-serif'; ctx.textBaseline='top';
+  // ızgara: her eksen kendi adımı ve etiketiyle (X → Ø, Z)
+  const o=PV.o, axH={x:o.swap, f:o.swap?o.fx:o.fz}, axV={x:!o.swap, f:o.swap?o.fz:o.fx};
+  const stp=a=>a.x ? nice(180/sc)/2 : nice(90/sc);
+  const lab=(a,u,st)=>{ let v=(a.f?-u:u)*(a.x?2:1); if(Math.abs(v)<st*1e-6) v=0; return (a.x?'Ø':'Z')+v.toFixed(decs(a.x?st*2:st)); };
+  const sh=stp(axH), sv=stp(axV), h0=-ox/sc, h1=(W-ox)/sc, vb=(oy-H)/sc, vt=oy/sc;
+  ctx.lineWidth=1; ctx.font='11px Segoe UI, system-ui, sans-serif';
   ctx.strokeStyle='#eceff3'; ctx.fillStyle='#8a94a3';
   ctx.beginPath();
-  for(let z=Math.ceil(-ox/sc/sz)*sz; SX(z)<W; z+=sz){ const x=Math.round(SX(z))+.5; ctx.moveTo(x,0); ctx.lineTo(x,H); }
-  for(let d=Math.floor((oy/sc)*2/sd)*sd; SY(d/2)<H; d-=sd){ const y=Math.round(SY(d/2))+.5; ctx.moveTo(0,y); ctx.lineTo(W,y); }
+  for(let i=Math.ceil(h0/sh); i*sh<=h1; i++){ const x=Math.round(SX(i*sh))+.5; ctx.moveTo(x,0); ctx.lineTo(x,H); }
+  for(let i=Math.ceil(vb/sv); i*sv<=vt; i++){ const y=Math.round(SY(i*sv))+.5; ctx.moveTo(0,y); ctx.lineTo(W,y); }
   ctx.stroke();
-  ctx.textAlign='center';
-  for(let z=Math.ceil(-ox/sc/sz)*sz; SX(z)<W; z+=sz){ ctx.fillText('Z'+(Math.abs(z)<sz/1e6?0:z).toFixed(dz), SX(z), H-15); }
+  ctx.textAlign='center'; ctx.textBaseline='top';
+  for(let i=Math.ceil(h0/sh); i*sh<=h1; i++) ctx.fillText(lab(axH,i*sh,sh), SX(i*sh), H-15);
   ctx.textAlign='left'; ctx.textBaseline='middle';
-  for(let d=Math.floor((oy/sc)*2/sd)*sd; SY(d/2)<H; d-=sd){ const y=SY(d/2); if(y>10 && y<H-22) ctx.fillText('Ø'+(Math.abs(d)<sd/1e6?0:d).toFixed(dd), 4, y); }
-  // eksen (X0) ve Z0
-  ctx.strokeStyle='#5b6574'; ctx.setLineDash([12,4,2,4]); ctx.beginPath(); ctx.moveTo(0,SY(0)); ctx.lineTo(W,SY(0)); ctx.stroke();
-  ctx.setLineDash([]); ctx.strokeStyle='#b7c0cc'; ctx.beginPath(); ctx.moveTo(SX(0),0); ctx.lineTo(SX(0),H); ctx.stroke();
+  for(let i=Math.ceil(vb/sv); i*sv<=vt; i++){ const y=SY(i*sv); if(y>10 && y<H-22) ctx.fillText(lab(axV,i*sv,sv), 4, y); }
+  // parça ekseni (X0, kesik-noktalı) ve Z0
+  const line=(horiz)=>{ ctx.beginPath(); if(horiz){ ctx.moveTo(0,SY(0)); ctx.lineTo(W,SY(0)); } else { ctx.moveTo(SX(0),0); ctx.lineTo(SX(0),H); } ctx.stroke(); };
+  ctx.strokeStyle='#5b6574'; ctx.setLineDash([12,4,2,4]); line(!o.swap);
+  ctx.setLineDash([]); ctx.strokeStyle='#b7c0cc'; line(o.swap);
   // hareketler
   const lim=Math.min(PV.step, PV.moves.length), dim=$('pDim').checked;
-  const poly=(mv)=>{ const p=movePts(mv); ctx.moveTo(SX(p[0][0]),SY(p[0][1])); for(let i=1;i<p.length;i++) ctx.lineTo(SX(p[i][0]),SY(p[i][1])); };
+  const poly=(mv)=>{ const p=opts(mv); ctx.moveTo(SX(p[0][0]),SY(p[0][1])); for(let i=1;i<p.length;i++) ctx.lineTo(SX(p[i][0]),SY(p[i][1])); };
   const style=(t)=>{ ctx.strokeStyle=PT[t].c; ctx.lineWidth = t==='rap'?1.2:(t==='cut'?1.8:2.2); ctx.setLineDash(t==='rap'?[6,5]:[]); };
   if(dim){ ctx.globalAlpha=.13; PORDER.forEach(t=>{ if(PV.show[t]) return; style(t); ctx.beginPath(); for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(mv.t===t) poly(mv); } ctx.stroke(); }); ctx.globalAlpha=1; }
   PORDER.forEach(t=>{ if(!PV.show[t]) return; style(t); ctx.beginPath(); for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(mv.t===t) poly(mv); } ctx.stroke(); });
@@ -1507,7 +1526,7 @@ function pathDraw(){
   // yön okları / uç noktaları
   const arrows=$('pArrow').checked, pts=$('pPts').checked;
   if(arrows || pts){
-    for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(!PV.show[mv.t]) continue; const p=movePts(mv);
+    for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(!PV.show[mv.t]) continue; const p=opts(mv);
       if(pts && mv.t!=='rap'){ ctx.fillStyle=PT[mv.t].c; ctx.fillRect(SX(p[p.length-1][0])-1.5, SY(p[p.length-1][1])-1.5, 3, 3); }
       if(arrows){ const L=Math.hypot(SX(p[p.length-1][0])-SX(p[0][0]), SY(p[p.length-1][1])-SY(p[0][1])) + (mv.arc?mv.arc.R*mv.arc.sweep*sc*.3:0);
         if(L<26) continue;
@@ -1523,7 +1542,7 @@ function pathDraw(){
   if(PV.pin && PV.moves.findIndex(x=>x.mv===PV.pin.mv) < lim) hl(PV.pin.mv, 4);
   if(PV.hover && PV.hover!==PV.pin) hl(PV.hover.mv, 3.5);
   if(lim>0 && lim<PV.moves.length || PV.playing){ const mv=PV.moves[lim-1] && PV.moves[lim-1].mv;
-    if(mv){ hl(mv, 3.5); const x=SX(mv.z1), y=SY(mv.x1/2); ctx.fillStyle='#1c2430'; ctx.beginPath(); ctx.arc(x,y,4.5,0,7); ctx.fill(); ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.stroke(); } }
+    if(mv){ hl(mv, 3.5); const e=opts(mv)[opts(mv).length-1], x=SX(e[0]), y=SY(e[1]); ctx.fillStyle='#1c2430'; ctx.beginPath(); ctx.arc(x,y,4.5,0,7); ctx.fill(); ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.stroke(); } }
   const cm=PV.moves[lim-1];
   $('pStepTxt').textContent = PV.moves.length ? (lim<PV.moves.length ? `${lim} / ${PV.moves.length} hareket` + (cm?` · item ${cm.it.item} · ${cm.mv.n||'satır '+cm.mv.line}`:'') : `${PV.moves.length} hareket`) : '';
 }
@@ -1531,7 +1550,7 @@ function pathHit(mx, my){
   if(!PV.view) return null;
   const {sc,ox,oy}=PV.view, lim=Math.min(PV.step, PV.moves.length);
   let best=null, bd=7*7;
-  for(let i=lim-1;i>=0;i--){ const x=PV.moves[i]; if(!PV.show[x.mv.t]) continue; const p=movePts(x.mv);
+  for(let i=lim-1;i>=0;i--){ const x=PV.moves[i]; if(!PV.show[x.mv.t]) continue; const p=opts(x.mv);
     for(let k=1;k<p.length;k++){ const ax=ox+p[k-1][0]*sc, ay=oy-p[k-1][1]*sc, bx=ox+p[k][0]*sc, by=oy-p[k][1]*sc;
       const dx=bx-ax, dy=by-ay, L=dx*dx+dy*dy; let t=L?((mx-ax)*dx+(my-ay)*dy)/L:0; t=Math.max(0,Math.min(1,t));
       const ex=ax+t*dx-mx, ey=ay+t*dy-my, d=ex*ex+ey*ey;
@@ -1571,6 +1590,15 @@ function pathPlay(){
   document.querySelectorAll('input[data-pk]').forEach(el=>el.addEventListener('change',()=>{ PV.show[el.dataset.pk]=el.checked; PV.hover=null; pathInfo(); pathDraw(); }));
   ['pArrow','pPts','pDim'].forEach(id=>$(id).addEventListener('change', pathDraw));
   $('pLead').addEventListener('change', renderPath);
+  try{ const y=JSON.parse(localStorage.getItem('cncYolYon')||'null'); if(y){ $('pSwap').value=y.swap?'x':'z'; $('pFx').checked=!!y.fx; $('pFz').checked=!!y.fz; } }catch(e){}
+  oriRead();
+  const oriSet=()=>{ oriRead(); PV.hover=null; PV.view=null; pathDraw(); };
+  ['pSwap','pFx','pFz'].forEach(id=>$(id).addEventListener('change', oriSet));
+  // 90° döndürme: (H,V) → (−V,H) saat yönü tersine, (V,−H) saat yönüne
+  const rot=(ccw)=>{ const o=PV.o; let sw=!o.swap, fx=o.fx, fz=o.fz;
+    if(ccw){ if(o.swap) fz=!fz; else fx=!fx; } else { if(o.swap) fx=!fx; else fz=!fz; }
+    $('pSwap').value=sw?'x':'z'; $('pFx').checked=fx; $('pFz').checked=fz; oriSet(); };
+  $('pRotL').onclick=()=>rot(true); $('pRotR').onclick=()=>rot(false);
   $('pFit').onclick=()=>{ PV.view=null; pathDraw(); };
   $('pPlay').onclick=pathPlay;
   $('pStep').addEventListener('input',e=>{ PV.playing=false; $('pPlay').textContent='▶ Oynat'; PV.step=parseInt(e.target.value,10)||0; pathDraw(); });
@@ -1591,7 +1619,7 @@ function pathPlay(){
     if(d.moved){ PV.view.ox=d.ox+mx-d.mx; PV.view.oy=d.oy+my-d.my; pathDraw(); } });
   let raf=0;
   cv.addEventListener('mousemove',e=>{ const [mx,my]=pos(e);
-    if(PV.view){ const z=(mx-PV.view.ox)/PV.view.sc, r=(PV.view.oy-my)/PV.view.sc; $('pCoord').textContent=`X Ø${fc(2*r)}  Z${fc(z)}`; }
+    if(PV.view){ const [z,r]=fromHV((mx-PV.view.ox)/PV.view.sc, (PV.view.oy-my)/PV.view.sc); $('pCoord').textContent=`X Ø${fc(2*r)}  Z${fc(z)}`; }
     if(PV.drag && PV.drag.moved) return;
     if(raf) return; raf=requestAnimationFrame(()=>{ raf=0; const h=pathHit(mx,my); if(h!==PV.hover){ PV.hover=h; pathInfo(); pathDraw(); } }); });
   cv.addEventListener('mouseleave',()=>{ $('pCoord').textContent=''; if(PV.hover){ PV.hover=null; pathInfo(); pathDraw(); } });
