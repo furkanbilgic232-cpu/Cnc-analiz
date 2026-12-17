@@ -330,6 +330,17 @@
         <label class="op"><input type="checkbox" id="pFx"> X yönünü ters çevir</label>
         <label class="op"><input type="checkbox" id="pFz"> Z yönünü ters çevir</label>
         <div class="row" style="margin:2px 0 4px"><button id="pRotL" class="ghost" style="padding:3px 10px;font-size:12px" title="Saat yönünün tersine 90°">⟲ 90°</button><button id="pRotR" class="ghost" style="padding:3px 10px;font-size:12px" title="Saat yönünde 90°">⟳ 90°</button><span id="pOriTxt" class="dim" style="font-size:12px"></span></div>
+        <div class="ptitle">Yol referansı</div>
+        <label class="op" style="flex-direction:column;gap:3px">Gösterilen nokta
+          <select id="pTip"><option value="c">Insert merkezi (programlanan nokta)</option><option value="e">Insert ucu – radyus ofseti (kesen kenar)</option><option value="v">Insert ucu – hayali uç noktası</option></select></label>
+        <div id="pTipSet" style="display:none">
+          <label class="op" id="pTipSideL"><input type="checkbox" id="pTipInv"> Kesim tarafını ters çevir</label>
+          <label class="op" id="pTipDirL" style="flex-direction:column;gap:3px">Uç yönü
+            <select id="pTipDir"><option value="mm">X− Z− (dış çap, aynaya doğru)</option><option value="mp">X− Z+ (dış çap, aynadan dışarı)</option><option value="pm">X+ Z− (iç çap, aynaya doğru)</option><option value="pp">X+ Z+ (iç çap, aynadan dışarı)</option></select></label>
+          <div class="mgrid"><span>Radyus yoksa R</span><input id="pTipR" type="number" step="any" min="0" value="0"></div>
+          <label class="op"><input type="checkbox" id="pTipCtr"> Merkez yolunu da soluk göster</label>
+          <div id="pTipInfo" class="note" style="margin:2px 0 4px"></div>
+        </div>
         <div class="ptitle">Model (2D DXF)</div>
         <div class="row" style="margin:0 0 6px"><button id="pDxfBtn" class="ghost sm">DXF yükle</button><button id="pDxfClr" class="ghost sm" disabled>Kaldır</button></div>
         <input type="file" id="pDxfFi" accept=".dxf,.DXF" style="display:none">
@@ -381,6 +392,7 @@
     <div class="scroll" id="tPath"><span class="empty">Henüz program yüklenmedi.</span></div>
     <div class="note">
       <p>Çizim holder / kesici uç şeklini dikkate almaz; programdaki X/Z noktaları (X çap → yarıçap olarak çizilir) ve G02/G03 yayları (R veya I/K) doğrudan çizilir. G28 ve takım değişimi yolu böler.</p>
+      <p><b>Yol referansı:</b> Programlanan nokta insert merkezi kabul edilir. <i>Insert ucu – radyus ofseti</i> seçilince yol, item'ın <code>RAD …</code> değeri kadar yola dik kaydırılır (kesen kenar): kesim tarafı her zincirde giriş/çıkış (hava) noktalarından otomatik bulunur, gerekirse ters çevrilir; dış köşelerde R yayı eklenir, iç köşeler kırpılır. <i>Hayali uç noktası</i> seçilince tüm yol seçilen uç yönünde X ve Z'de R kadar kaydırılır. Hareket bilgisinde uç koordinatları da gösterilir; kesim yolu uzunlukları programlanan yola göredir.</p>
       <p><b>Sınıflandırma:</b> G00 = <b>hızlı</b>. İki G00 arasındaki ilerleme hareketleri bir <i>zincir</i> oluşturur.
       İş mili dönerken G95 (veya G32) hareketleri <b style="color:var(--p-cut)">kesim</b> sayılır; ancak art arda gelen kesim hareketlerinde birden fazla F varsa, en uzun yolu yapan F <i>ana F</i> kabul edilir:
       ana F'ten önceki farklı F'li hareketler <b style="color:var(--p-eng)">engage</b>, sonrakiler <b style="color:var(--p-ret)">retract</b> olur.
@@ -1446,7 +1458,90 @@ function oriRead(){ PV.o={ swap:$('pSwap').value==='x', fx:$('pFx').checked, fz:
   try{ localStorage.setItem('cncYolYon', JSON.stringify({swap:o.swap,fx:o.fx,fz:o.fz})); }catch(e){} }
 function toHV(z,r){ const o=PV.o, a=o.fz?-z:z, b=o.fx?-r:r; return o.swap?[b,a]:[a,b]; }
 function fromHV(h,v){ const o=PV.o, a=o.swap?v:h, b=o.swap?h:v; return [o.fz?-a:a, o.fx?-b:b]; }   // → [z, r]
-function opts(mv){ if(mv._ok!==PV.o.key){ mv._op=movePts(mv).map(q=>toHV(q[0],q[1])); mv._ok=PV.o.key; } return mv._op; }
+function opts(mv){ const k=PV.o.key+'|'+(mv.tp?mv._tk:''); if(mv._ok!==k){ mv._op=(mv.tp||movePts(mv)).map(q=>toHV(q[0],q[1])); mv._ok=k; } return mv._op; }
+function copts(mv){ if(mv._cok!==PV.o.key){ mv._cop=movePts(mv).map(q=>toHV(q[0],q[1])); mv._cok=PV.o.key; } return mv._cop; }
+
+// ---- Insert ucu yolu: programlanan nokta insert merkezi kabul edilir, uç radyusu kadar kaydırılır ----
+//  e: radyus ofseti – her ilerleme zincirinde kesen kenar (merkezden R uzakta, malzeme tarafında, yola dik)
+//  v: hayali uç noktası – tüm yol (±R, ±R) kadar sabit kaydırılır
+function tipMode(){ return $('pTip').value; }
+function tipR(it){ const r=it.radius!=null && it.radius>0 ? it.radius : parseFloat($('pTipR').value); return r>0 ? r : 0; }
+function ensureTip(it){
+  const mode=tipMode(), R=tipR(it), inv=$('pTipInv').checked, dir=$('pTipDir').value;
+  const key=mode+'|'+R+'|'+inv+'|'+dir+'|'+(it._pc?1:0);
+  if(it._tk===key) return; it._tk=key;
+  const P=it.path;
+  if(mode==='c' || !(R>0)){ P.forEach(m=>{ m.tp=null; m.side=0; }); return; }
+  if(mode==='v'){
+    const dz=(dir[1]==='p'?1:-1)*R, dr=(dir[0]==='p'?1:-1)*R;
+    P.forEach(m=>{ m.tp=movePts(m).map(q=>[q[0]+dz, q[1]+dr]); m._tk=key; m.side=0; }); return;
+  }
+  // e: zincirler (iki G00 / kırılma arası ilerleme hareketleri)
+  const EPS=1e-7, same=(a,b)=>Math.abs(a[0]-b[0])<1e-6 && Math.abs(a[1]-b[1])<1e-6;
+  // bir noktadaki sol normal (yol yönüne göre, z sağa r yukarı)
+  const nrm=(m)=>{ const pts=movePts(m), A=m.arc;
+    return pts.map((q,i)=>{
+      if(A){ const a=Math.atan2(q[1]-A.cr, q[0]-A.cz), d=A.cw?-1:1; return [-d*Math.cos(a), -d*Math.sin(a)]; }
+      const a=pts[Math.max(0,i-1)], b=pts[Math.min(pts.length-1,i+1)], dz=b[0]-a[0], dr=b[1]-a[1], L=Math.hypot(dz,dr)||1;
+      return [-dr/L, dz/L]; }); };
+  let i=0;
+  while(i<P.length){
+    if(P[i].k==='r'){ i++; continue; }
+    let j=i+1; while(j<P.length && P[j].k!=='r' && !P[j].brk) j++;
+    const ch=P.slice(i,j);
+    // malzeme tarafı: zincirin giriş / çıkış noktaları (havada) kesimin hangi tarafında?
+    const air=[[ch[0].z0, ch[0].x0/2],[ch[ch.length-1].z1, ch[ch.length-1].x1/2]];
+    const prv=P[i-1], nxt=P[j]; if(prv && prv.k==='r') air.push([prv.z0, prv.x0/2]); if(nxt && nxt.k==='r') air.push([nxt.z1, nxt.x1/2]);
+    let sc=0, cuts=ch.filter(m=>m.t==='cut'); if(!cuts.length) cuts=ch;
+    cuts.forEach(m=>{ const pts=movePts(m);
+      for(let k=1;k<pts.length;k++){ const a=pts[k-1], b=pts[k], dz=b[0]-a[0], dr=b[1]-a[1], L=Math.hypot(dz,dr); if(L<EPS) continue;
+        const mz=(a[0]+b[0])/2, mr=(a[1]+b[1])/2;
+        air.forEach(A=>{ const vz=A[0]-mz, vr=A[1]-mr, vl=Math.hypot(vz,vr); if(vl<EPS) return; sc+=L*((-dr/L)*vz+(dz/L)*vr)/vl; }); } });
+    let side;   // +1: kesen kenar yolun solunda, −1: sağında
+    if(Math.abs(sc)>1e-9) side = sc>0 ? -1 : 1;
+    else { // belirsiz: dış çap kabul et (malzeme eksene doğru)
+      const m=cuts.reduce((x,y)=>y.len>x.len?y:x), dz=m.z1-m.z0; side = dz<0 ? 1 : (dz>0 ? -1 : ((m.x1-m.x0)<0?-1:1)); }
+    if(inv) side=-side;
+    ch.forEach(m=>{ const pts=movePts(m), n=nrm(m); m.tp=pts.map((q,k)=>[q[0]+side*R*n[k][0], q[1]+side*R*n[k][1]]); m._tk=key; m.side=side; });
+    // köşeler: dış köşede merkez etrafında R yayı, iç köşede kesişime kırp
+    for(let k=1;k<ch.length;k++){
+      const a=ch[k-1], b=ch[k], pa=movePts(a), pb=movePts(b), V=pa[pa.length-1];
+      if(!same(V, pb[0])) continue;
+      const e1=a.tp[a.tp.length-1], s2=b.tp[0]; if(same(e1,s2)) continue;
+      const ta=nrm(a), tb=nrm(b), n1=ta[ta.length-1], n2=tb[0];
+      const d1=[n1[1],-n1[0]], d2=[n2[1],-n2[0]];              // yön = normal'in sağa dönmüşü
+      const cr=d1[0]*d2[1]-d1[1]*d2[0];
+      if(side*cr<0){   // boşluk → yay
+        let a0=Math.atan2(e1[1]-V[1], e1[0]-V[0]), a1=Math.atan2(s2[1]-V[1], s2[0]-V[0]), da=a1-a0;
+        while(da>Math.PI) da-=2*Math.PI; while(da<-Math.PI) da+=2*Math.PI;
+        const n=Math.max(2, Math.ceil(Math.abs(da)/(Math.PI/36)));
+        for(let q=1;q<n;q++){ const ang=a0+da*q/n; a.tp.push([V[0]+R*Math.cos(ang), V[1]+R*Math.sin(ang)]); }
+        a.tp.push(s2.slice());
+      } else {         // örtüşme → iki doğru parçasının kesişimi
+        const A0=a.tp[a.tp.length-2]||e1, B1=b.tp[1]||s2, u=[e1[0]-A0[0], e1[1]-A0[1]], v=[B1[0]-s2[0], B1[1]-s2[1]];
+        const den=u[0]*v[1]-u[1]*v[0];
+        if(Math.abs(den)>1e-12){ const t=((s2[0]-A0[0])*v[1]-(s2[1]-A0[1])*v[0])/den, X=[A0[0]+t*u[0], A0[1]+t*u[1]];
+          if(Math.hypot(X[0]-V[0], X[1]-V[1]) < 3*R){ a.tp[a.tp.length-1]=X; b.tp[0]=X.slice(); } }
+      }
+    }
+    i=j;
+  }
+  // hızlı hareketler komşu ilerlemelerin uç noktalarına bağlanır
+  P.forEach((m,k)=>{ if(m.k!=='r') return; const pts=movePts(m), s=pts[0].slice(), e=pts[pts.length-1].slice();
+    const a=P[k-1], b=P[k+1];
+    if(a && a.tp && a.k!=='r'){ const q=movePts(a); if(same(q[q.length-1], s)) { const t=a.tp[a.tp.length-1]; s[0]=t[0]; s[1]=t[1]; } }
+    if(b && b.tp && b.k!=='r'){ const q=movePts(b); if(same(q[0], e)) { const t=b.tp[0]; e[0]=t[0]; e[1]=t[1]; } }
+    m.tp=[s,e]; m._tk=key; m.side=0; });
+}
+function tipUi(){
+  const m=tipMode(); $('pTipSet').style.display = m==='c' ? 'none' : '';
+  $('pTipSideL').style.display = m==='e' ? '' : 'none'; $('pTipDirL').style.display = m==='v' ? '' : 'none';
+  const sel=allItems().filter(({it})=>PV.sel.has(it._id) && it.path && it.path.length);
+  const rs=[...new Set(sel.map(({it})=>it.radius).filter(r=>r!=null && r>0))], miss=sel.filter(({it})=>!(it.radius>0)).length;
+  $('pTipInfo').innerHTML = m==='c' ? '' : (rs.length ? 'Item radyusu: '+rs.map(r=>'R'+r).join(', ') : '') +
+    (miss ? `${rs.length?'<br>':''}<span class="warn">${miss} itemde RAD yok → ${tipR({})>0?'R'+tipR({})+' kullanılıyor':'kaydırılmadı'}</span>` : '') +
+    (m==='e' ? '<br>Kesim tarafı her zincirde giriş/çıkış noktalarından otomatik bulunur.' : '');
+}
 function pathLead(){ return $('pLead').checked; }
 function ensureClass(it){ const L=pathLead(); if(it._pc!==L){ classifyPath(it.path, L); it._pc=L; } }
 function pathStats(it){
@@ -1487,7 +1582,8 @@ function pathCollect(refit){
   if(MD.dxf && mdScale()!==MD.lastScale) mdPlace();
   const prevN=PV.moves.length, atEnd=PV.step>=prevN;
   PV.moves=[];
-  allItems().forEach(({p,it})=>{ if(!PV.sel.has(it._id) || !it.path) return; ensureClass(it); it.path.forEach(mv=>PV.moves.push({mv, it, p})); });
+  allItems().forEach(({p,it})=>{ if(!PV.sel.has(it._id) || !it.path) return; ensureClass(it); ensureTip(it); it.path.forEach(mv=>PV.moves.push({mv, it, p})); });
+  tipUi();
   const N=PV.moves.length;
   if(atEnd || PV.step>N) PV.step=N;
   const s=$('pStep'); s.max=N; s.value=PV.step;
@@ -1554,6 +1650,9 @@ function pathDraw(){
   // hareketler
   const lim=Math.min(PV.step, PV.moves.length), dim=$('pDim').checked;
   const poly=(mv)=>{ const p=opts(mv); ctx.moveTo(SX(p[0][0]),SY(p[0][1])); for(let i=1;i<p.length;i++) ctx.lineTo(SX(p[i][0]),SY(p[i][1])); };
+  if(tipMode()!=='c' && $('pTipCtr').checked){ ctx.globalAlpha=.3; ctx.setLineDash([3,3]); ctx.lineWidth=1; ctx.strokeStyle='#5b6574'; ctx.beginPath();
+    for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(!PV.show[mv.t] || mv.t==='rap') continue; const p=copts(mv); ctx.moveTo(SX(p[0][0]),SY(p[0][1])); for(let k=1;k<p.length;k++) ctx.lineTo(SX(p[k][0]),SY(p[k][1])); }
+    ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha=1; }
   const style=(t)=>{ ctx.strokeStyle=PT[t].c; ctx.lineWidth = t==='rap'?1.2:(t==='cut'?1.8:2.2); ctx.setLineDash(t==='rap'?[6,5]:[]); };
   if(dim){ ctx.globalAlpha=.13; PORDER.forEach(t=>{ if(PV.show[t]) return; style(t); ctx.beginPath(); for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(mv.t===t) poly(mv); } ctx.stroke(); }); ctx.globalAlpha=1; }
   PORDER.forEach(t=>{ if(!PV.show[t]) return; style(t); ctx.beginPath(); for(let i=0;i<lim;i++){ const mv=PV.moves[i].mv; if(mv.t===t) poly(mv); } ctx.stroke(); });
@@ -1600,7 +1699,7 @@ function pathInfo(){
   const mode = mv.mode==='G00' ? 'G00' : `${mv.mode}${mv.mode==='G32'?'':' '+mv.fm} F${mv.F}`;
   const arc = mv.arc ? ` · yay R${fc(mv.arc.R)} ${mv.arc.cw?'(G02)':'(G03)'}` : '';
   el.innerHTML = `${ptBadge(mv.t)} <b>${xesc(p.prog)}</b> · item <b>${xesc(it.item)}</b> ${xesc(it.desc)} · T${xesc(tkey(it))} · <b>${xesc(mv.n||'')}</b> satır ${mv.line}${PV.pin===x?' · <span class="dim">sabitlendi (boş yere tıkla → bırak)</span>':''}<br>
-    ${mode}${arc} · <b>X${fc(mv.x0)} Z${fc(mv.z0)}</b> → <b>X${fc(mv.x1)} Z${fc(mv.z1)}</b> · yol ${fc(mv.len)} ${unit()}
+    ${mode}${arc} · <b>X${fc(mv.x0)} Z${fc(mv.z0)}</b> → <b>X${fc(mv.x1)} Z${fc(mv.z1)}</b> · yol ${fc(mv.len)} ${unit()}${mv.tp && tipMode()!=='c' ? (q=>` · <span class="dim">uç:</span> X${fc(2*q[0][1])} Z${fc(q[0][0])} → X${fc(2*q[q.length-1][1])} Z${fc(q[q.length-1][0])} (R${fc(tipR(it))}${mv.side?(mv.side>0?', yolun solu':', yolun sağı'):''})`)(mv.tp) : ''}
     <code style="margin-left:8px">${xesc(progLine(p, mv.line))}</code>`;
 }
 function pathSheets(){
@@ -1625,6 +1724,11 @@ function pathPlay(){
   document.querySelectorAll('input[data-pk]').forEach(el=>el.addEventListener('change',()=>{ PV.show[el.dataset.pk]=el.checked; PV.hover=null; pathInfo(); pathDraw(); }));
   ['pArrow','pPts','pDim'].forEach(id=>$(id).addEventListener('change', pathDraw));
   $('pLead').addEventListener('change', renderPath);
+  try{ const t=JSON.parse(localStorage.getItem('cncYolUc')||'null'); if(t){ $('pTip').value=t.m||'c'; $('pTipInv').checked=!!t.inv; $('pTipDir').value=t.dir||'mm'; $('pTipR').value=t.r||0; $('pTipCtr').checked=!!t.ctr; } }catch(e){}
+  const tipSet=()=>{ try{ localStorage.setItem('cncYolUc', JSON.stringify({m:$('pTip').value, inv:$('pTipInv').checked, dir:$('pTipDir').value, r:$('pTipR').value, ctr:$('pTipCtr').checked})); }catch(e){}
+    PV.hover=null; pathCollect(false); };
+  ['pTip','pTipInv','pTipDir','pTipR','pTipCtr'].forEach(id=>$(id).addEventListener('change', tipSet));
+  tipUi();
   try{ const y=JSON.parse(localStorage.getItem('cncYolYon')||'null'); if(y){ $('pSwap').value=y.swap?'x':'z'; $('pFx').checked=!!y.fx; $('pFz').checked=!!y.fz; } }catch(e){}
   oriRead();
   const oriSet=()=>{ oriRead(); PV.hover=null; PV.view=null; pathDraw(); };
