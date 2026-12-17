@@ -2586,7 +2586,7 @@ function smRef(it){
 //  Kenar yüzeye paralel sürüklenmediği için yüzey / yay / eğim profillerinde sahte dalma oluşmaz.
 // kenarın uçtan itibaren finişe değmeden (finişe en az R − tolerans uzak kalarak) uzanabildiği boy
 function smFree(p, D, R, Lmax){
-  const g=SM.g, st=Math.max(g.h, Lmax/200), tol=Math.max(1.5*g.h, unit()==='mm'?0.0127:0.0005);
+  const g=SM.g, st=Math.max(g.h, Lmax/100), tol=Math.max(1.5*g.h, unit()==='mm'?0.0127:0.0005);
   for(let t=st; t<=Lmax+1e-12; t+=st){ const s=smSd(p[0]+D[0]*t, p[1]+D[1]*t); if(s!=null && s<R-tol) return Math.max(0, t-st); }
   return Lmax;
 }
@@ -2597,7 +2597,9 @@ function smFree(p, D, R, Lmax){
 function smSegDir(mv, it, a, b, R, Lb){
   const v=$('smDir').value, Dit=smBodyDir(it); if(!Dit) return [null, 0];
   const fin=!!(SM.fin && SM.g && SM.g.dist), mid=[(a[0]+b[0])/2, (a[1]+b[1])/2];
-  const free=D=>fin ? Math.min(smFree(a,D,R,Lb), smFree(mid,D,R,Lb), smFree(b,D,R,Lb)) : Lb;
+  // hareket boyunca sık aralıkla bakılır (uzun G01'lerde ara noktadaki duvar / kulak kaçmasın)
+  const SL=Math.hypot(b[0]-a[0], b[1]-a[1]), ns=fin ? Math.max(2, Math.min(80, Math.ceil(SL/(2*SM.g.h)))) : 0;
+  const free=D=>{ if(!fin) return Lb; let m=Lb; for(let i=0;i<=ns && m>0;i++){ const t=i/ns; m=Math.min(m, smFree([a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t], D, R, m)); } return m; };
   if(v!=='auto') return [Dit, free(Dit)];
   const dz=b[0]-a[0], dr=b[1]-a[1], L=Math.hypot(dz,dr); if(L<1e-9 || !fin) return [Dit, free(Dit)];
   const n=[-dr/L, dz/L], m=[-n[0], -n[1]], hh=SM.g.h, f1=free(n), f2=free(m);
