@@ -2665,19 +2665,38 @@ function smAt(z,r){ if(!smOn() || !SM.g) return '';
 function smSummary(G){
   const el=$('smSum'); if(!el) return;
   const u=unit(), a2=G.h*G.h, by=new Map();
-  G.stats.forEach(s=>{ if(!s) return; const it=PV.moves[s.k].it; let o=by.get(it); if(!o) by.set(it, o={it, area:0, over:0, rap:0, apMax:0, pas:0});
-    o.area+=s.area; o.over+=s.over; if(s.rap) o.rap+=s.area; else if(s.area){ o.pas++; if(s.ap>o.apMax) o.apMax=s.ap; } });
+  G.stats.forEach(s=>{ if(!s) return; const it=PV.moves[s.k].it; let o=by.get(it); if(!o) by.set(it, o={it, area:0, over:0, rap:0, apMax:0, mv:0, passes:[]});
+    o.area+=s.area; o.over+=s.over; if(s.rap) o.rap+=s.area; else if(s.area) o.mv++; });
+  // pasolar: iki G00 (ya da G28 / takım değişimi) arasındaki ilerleme hareketlerinden malzemeye değen her grup = 1 paso.
+  // Paso ap'si = pasoda en çok malzeme kaldıran hareketin (ana kesim) derinliği; "en kalın" = pasodaki herhangi bir hareketin en büyük derinliği
+  let cur=null;
+  const close=()=>{ if(cur && cur.area){ const o=by.get(cur.it); if(o){ o.passes.push(cur); if(cur.ap>o.apMax) o.apMax=cur.ap; } } cur=null; };
+  for(let k=0;k<G.done;k++){ const {mv,it}=PV.moves[k], st=G.stats[k];
+    if(mv.k==='r' || mv.brk || (cur && cur.it!==it)){ close(); if(mv.k==='r') continue; }
+    if(!cur) cur={it, area:0, ap:0, apMax:0, main:null, k0:k, k1:k, z0:Infinity, z1:-Infinity, x0:Infinity, x1:-Infinity};
+    cur.k1=k;
+    if(st && st.area && !st.rap){ cur.area+=st.area; if(st.ap>cur.apMax) cur.apMax=st.ap;
+      if(!cur.main || st.area>cur.main.area){ cur.main=st; cur.ap=st.ap; }
+      cur.z0=Math.min(cur.z0,mv.z0,mv.z1); cur.z1=Math.max(cur.z1,mv.z0,mv.z1); cur.x0=Math.min(cur.x0,mv.x0,mv.x1); cur.x1=Math.max(cur.x1,mv.x0,mv.x1); } }
+  close();
   let rem=0, remOut=0; for(let q=0;q<G.mat.length;q++) if(G.mat[q]){ rem++; if(SM.fin && !G.fin[q]) remOut++; }
   let payMax=0; if(G.dist) for(let q=0;q<G.mat.length;q++) if(G.mat[q] && !G.fin[q] && G.dist[q]>payMax) payMax=G.dist[q];
   const ar=v=>(v*a2).toFixed(u==='mm'?2:4);
-  let h=`<table><thead><tr><th>Item</th><th>Takım</th><th class="n">R</th><th class="n">Kaldırılan alan (${u}²)</th><th class="n">Talaş alan hareket</th><th class="n">En büyük ap</th><th>Uyarı</th></tr></thead><tbody>`;
+  let h=`<table><thead><tr><th>Item</th><th>Takım</th><th class="n">R</th><th class="n">Kaldırılan alan (${u}²)</th><th class="n">Paso sayısı</th><th class="n">Malzemeye değen hareket</th><th class="n">En büyük paso ap</th><th>Uyarı</th></tr></thead><tbody>`;
   const idx=new Map(); PV.moves.forEach(x=>{ if(!idx.has(x.it)) idx.set(x.it, idx.size); });
   by.forEach(o=>{ const w=[]; if(o.over) w.push(`<span class="st bad">finiş içine girdi (${ar(o.over)} ${u}²)</span>`); if(o.rap) w.push('<span class="st bad">G00 ile malzemeye girdi</span>');
-    h+=`<tr${w.length?' class="rbad"':''}><td><i style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:${SMPAL[idx.get(o.it)%SMPAL.length]}"></i><b>${xesc(o.it.item)}</b> ${xesc(o.it.desc)}</td><td>T${xesc(tkey(o.it))}</td><td class="n">${fc(tipR(o.it)||null)}</td><td class="n">${ar(o.area)}</td><td class="n">${o.pas}</td><td class="n">${o.apMax?fc(o.apMax):''}</td><td>${w.join(' ')||'<span class="dim">—</span>'}</td></tr>`; });
+    h+=`<tr${w.length?' class="rbad"':''}><td><i style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:${SMPAL[idx.get(o.it)%SMPAL.length]}"></i><b>${xesc(o.it.item)}</b> ${xesc(o.it.desc)}</td><td>T${xesc(tkey(o.it))}</td><td class="n">${fc(tipR(o.it)||null)}</td><td class="n">${ar(o.area)}</td><td class="n"><b>${o.passes.length}</b></td><td class="n">${o.mv}</td><td class="n">${o.apMax?fc(o.apMax):''}</td><td>${w.join(' ')||'<span class="dim">—</span>'}</td></tr>`; });
   h+='</tbody></table>';
+  // paso listesi
+  const nl=k=>{ const m=PV.moves[k].mv; return m.n||('satır '+m.line); };
+  const dirOf=m=>{ const dz=Math.abs(m.z1-m.z0), dr=Math.abs(m.x1-m.x0)/2; return m.arc?'yay':dz>3*dr?'Z boyunca (tornalama)':dr>3*dz?'X boyunca (alın / dalma)':'açılı (profil)'; };
+  let pl=`<table><thead><tr><th>Item</th><th class="n">Paso</th><th>Satırlar</th><th>Ana hareket</th><th class="n">ap (ana kesim)</th><th class="n">En kalın talaş</th><th class="n">Kaldırılan alan (${u}²)</th><th class="n">Z aralığı</th><th class="n">X Ø aralığı</th></tr></thead><tbody>`;
+  let np=0; by.forEach(o=>o.passes.forEach((ps,i)=>{ np++; const mm=PV.moves[ps.main.k].mv;
+    pl+=`<tr><td><b>${xesc(o.it.item)}</b></td><td class="n">${i+1}</td><td>${xesc(nl(ps.k0))} – ${xesc(nl(ps.k1))}</td><td>${xesc(nl(ps.main.k))} · ${dirOf(mm)}</td><td class="n"><b>${fc(ps.ap)}</b></td><td class="n">${ps.apMax>ps.ap+G.h*2?fc(ps.apMax):'<span class="dim">='+'</span>'}</td><td class="n">${ar(ps.area)}</td><td class="n">${fc(ps.z0)} – ${fc(ps.z1)}</td><td class="n">${fc(ps.x0)} – ${fc(ps.x1)}</td></tr>`; }));
+  pl+='</tbody></table>';
   const done=SM.done>=PV.moves.length;
-  el.innerHTML=`<div class="kpis" style="margin:8px 0">${kpiBox('Kalan malzeme', ar(rem)+' '+u+'²')}${SM.fin?kpiBox(done?'Finiş dışında kalan':'Finiş dışında (şu an)', ar(remOut)+' '+u+'²', done&&remOut*a2>1e-6?'wrnk':'')+kpiBox('En kalın kalan pay', payMax?fc(payMax*G.h):'—'):''}${kpiBox('Izgara hücresi', fc(G.h))}</div>`+(by.size?h:'<span class="empty">Henüz kesim yok – oynat ya da kaydırıcıyı ilerlet.</span>')
-    + `<div class="note">Renk: <b>Item'a göre</b> = silen item'ın rengi · <b>Kesme derinliği</b> = hareketin ap'si (mavi sığ → kırmızı derin, en büyük ${fc(smApMax(G)||null)}) · <b>Kalan pay</b> = kalan malzemenin finiş profiline uzaklığı. Gri = parça (finiş), sarı = kalan talaş, kırmızı = finiş içine giren kesim ya da G00 ile malzemeye giriş. Takım = insert radyusu kadar daire + uçtan seçilen yönde (otomatikte hava tarafına, dış çapta +X) uzanan kesici kenar kabul edilir; holder ve kanal insertinin genişliği dikkate alınmaz; finiş içine 2 hücreden az giren kesimler ızgara hatası sayılır.</div>`;
+  el.innerHTML=`<div class="kpis" style="margin:8px 0">${kpiBox('Kalan malzeme', ar(rem)+' '+u+'²')}${SM.fin?kpiBox(done?'Finiş dışında kalan':'Finiş dışında (şu an)', ar(remOut)+' '+u+'²', done&&remOut*a2>1e-6?'wrnk':'')+kpiBox('En kalın kalan pay', payMax?fc(payMax*G.h):'—'):''}${kpiBox('Izgara hücresi', fc(G.h))}</div>`+(by.size?h+(np?`<details style="margin-top:6px"${SM.passOpen?' open':''} ontoggle="SM.passOpen=this.open"><summary style="cursor:pointer;font-size:13px"><b>Paso listesi</b> (${np} paso)</summary><div class="scroll" style="max-height:360px">${pl}</div></details>`:''):'<span class="empty">Henüz kesim yok – oynat ya da kaydırıcıyı ilerlet.</span>')
+    + `<div class="note">Renk: <b>Item'a göre</b> = silen item'ın rengi · <b>Kesme derinliği</b> = hareketin ap'si (mavi sığ → kırmızı derin, en büyük ${fc(smApMax(G)||null)}). <b>Paso</b> = iki G00 arasındaki, malzemeye değen ilerleme hareketleri; paso ap'si = o pasoda en çok malzeme kaldıran hareketin hareket yönüne dik kestiği kalınlık, <b>en kalın talaş</b> = pasodaki kısa hareketlerden (pah, köşe, dalma) daha kalın olan varsa o değer · <b>Kalan pay</b> = kalan malzemenin finiş profiline uzaklığı. Gri = parça (finiş), sarı = kalan talaş, kırmızı = finiş içine giren kesim ya da G00 ile malzemeye giriş. Takım = insert radyusu kadar daire + uçtan seçilen yönde (otomatikte hava tarafına, dış çapta +X) uzanan kesici kenar kabul edilir; holder ve kanal insertinin genişliği dikkate alınmaz; finiş içine 0.0005"ten az giren kesimler ızgara hatası sayılır.</div>`;
 }
 const SM_EX = {
   prog: "%\nO2000 (TALAS SIMULASYON ORNEGI)\n(ITEM 1 KABA DIS CAP)\n(MSG,*** RAD .031 CARBIDE ***)\nN100 T0101\nN102 G96 S600 M03\nN104 G00 X15.862 Z2.1\nN106 G95 G01 Z-.05 F.012\nN108 G01 X16.1\nN110 G00 Z2.1\nN112 X15.662\nN114 G01 Z-.05 F.012\nN116 G01 X15.9\nN118 G00 Z2.1\nN120 X15.592\nN122 G01 Z-.05 F.010\nN124 G01 X15.8\nN126 G00 Z2.1\nN128 X15.462\nN130 G01 Z1.13 F.012\nN132 G01 X15.7\nN134 G00 Z2.1\nN136 X15.292\nN138 G01 Z1.21 F.012\nN140 G01 X15.5\nN142 G00 Z2.1\nN144 G28 U0 W0\n(ITEM 2 FINIS DIS CAP)\n(MSG,*** RAD .031 CARBIDE ***)\nN200 T0202\nN202 G96 S800 M03\nN204 G00 X15.262 Z2.1\nN206 G95 G01 Z1.2128 F.006\nN208 G01 X15.5438 Z1.0719\nN210 G03 X15.562 Z1.05 R.031\nN212 G01 Z-.05\nN214 G01 X15.7 F.01\nN216 G00 Z2.1\nN218 G28 U0 W0\nM30\n%\n",
