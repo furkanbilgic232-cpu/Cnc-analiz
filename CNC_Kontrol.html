@@ -335,6 +335,7 @@
           <select id="pTip"><option value="c">Insert merkezi (programlanan nokta)</option><option value="e">Insert ucu – radyus ofseti (kesen kenar)</option><option value="v">Insert ucu – hayali uç noktası</option></select></label>
         <div id="pTipSet" style="display:none">
           <label class="op" id="pTipSideL"><input type="checkbox" id="pTipInv"> Kesim tarafını ters çevir</label>
+          <label class="op" id="pTipMdL"><input type="checkbox" id="pTipMd" checked> Model yüklüyse kesim tarafını modele göre seç</label>
           <label class="op" id="pTipDirL" style="flex-direction:column;gap:3px">Uç yönü
             <select id="pTipDir"><option value="mm">X− Z− (dış çap, aynaya doğru)</option><option value="mp">X− Z+ (dış çap, aynadan dışarı)</option><option value="pm">X+ Z− (iç çap, aynaya doğru)</option><option value="pp">X+ Z+ (iç çap, aynadan dışarı)</option></select></label>
           <div class="mgrid"><span>Radyus yoksa R</span><input id="pTipR" type="number" step="any" min="0" value="0"></div>
@@ -1466,9 +1467,37 @@ function copts(mv){ if(mv._cok!==PV.o.key){ mv._cop=movePts(mv).map(q=>toHV(q[0]
 //  v: hayali uç noktası – tüm yol (±R, ±R) kadar sabit kaydırılır
 function tipMode(){ return $('pTip').value; }
 function tipR(it){ const r=it.radius!=null && it.radius>0 ? it.radius : parseFloat($('pTipR').value); return r>0 ? r : 0; }
+// model (DXF) çizgilerine en yakın uzaklık: ızgara ile hızlı sorgu
+let MG=null;
+function mdSig(){ return MD.dxf && $('pModel').checked && $('pTipMd').checked && MD.xf && MD.xf.ok ? (MD.ver||0)+'|'+[...MD.hide].join(',') : ''; }
+function mdGrid(){
+  const sig=mdSig(); if(!sig) return null; if(MG && MG.sig===sig) return MG;
+  const segs=[]; let z0=Infinity,z1=-Infinity,r0=Infinity,r1=-Infinity;
+  mdVisible().forEach(p=>{ for(let i=1;i<p.pts.length;i++){ const a=p.pts[i-1], b=p.pts[i]; segs.push([a[0],a[1],b[0],b[1]]);
+    z0=Math.min(z0,a[0],b[0]); z1=Math.max(z1,a[0],b[0]); r0=Math.min(r0,a[1],b[1]); r1=Math.max(r1,a[1],b[1]); } });
+  if(!segs.length) return MG={sig, segs, cell:1, map:new Map(), big:[], z0:0, r0:0};
+  const cell=Math.max(z1-z0, r1-r0, 1e-3)/200, map=new Map(), big=[];
+  segs.forEach((g,k)=>{ const ia=Math.floor((Math.min(g[0],g[2])-z0)/cell), ib=Math.floor((Math.max(g[0],g[2])-z0)/cell), ja=Math.floor((Math.min(g[1],g[3])-r0)/cell), jb=Math.floor((Math.max(g[1],g[3])-r0)/cell);
+    if((ib-ia+1)*(jb-ja+1)>4000){ big.push(k); return; }
+    for(let i=ia;i<=ib;i++) for(let j=ja;j<=jb;j++){ const kk=i*100003+j; let l=map.get(kk); if(!l) map.set(kk,l=[]); l.push(k); } });
+  return MG={sig, segs, cell, map, big, z0, r0};
+}
+function mdDist(G, z, r, D){
+  const c=G.cell, i0=Math.floor((z-D-G.z0)/c), i1=Math.floor((z+D-G.z0)/c), j0=Math.floor((r-D-G.r0)/c), j1=Math.floor((r+D-G.r0)/c);
+  let best=D*D;
+  const test=k=>{ const g=G.segs[k], dz=g[2]-g[0], dr=g[3]-g[1], L=dz*dz+dr*dr;
+    let t=L?((z-g[0])*dz+(r-g[1])*dr)/L:0; t=Math.max(0,Math.min(1,t)); const ez=g[0]+t*dz-z, er=g[1]+t*dr-r, d=ez*ez+er*er; if(d<best) best=d; };
+  if((i1-i0+1)*(j1-j0+1) > Math.max(400, G.segs.length/4)){ for(let k=0;k<G.segs.length;k++) test(k); return Math.sqrt(best); }
+  G.big.forEach(test);
+  const seen=new Set();
+  for(let i=i0;i<=i1;i++) for(let j=j0;j<=j1;j++){ const l=G.map.get(i*100003+j); if(!l) continue;
+    l.forEach(k=>{ if(!seen.has(k)){ seen.add(k); test(k); } }); }
+  return Math.sqrt(best);
+}
 function ensureTip(it){
   const mode=tipMode(), R=tipR(it), inv=$('pTipInv').checked, dir=$('pTipDir').value;
-  const key=mode+'|'+R+'|'+inv+'|'+dir+'|'+(it._pc?1:0);
+  const G = mode==='e' ? mdGrid() : null;
+  const key=mode+'|'+R+'|'+inv+'|'+dir+'|'+(it._pc?1:0)+'|'+(G?G.sig:'');
   if(it._tk===key) return; it._tk=key;
   const P=it.path;
   if(mode==='c' || !(R>0)){ P.forEach(m=>{ m.tp=null; m.side=0; }); return; }
@@ -1504,7 +1533,22 @@ function ensureTip(it){
     if(inv) side=-side;
     // yalnız kesim hareketleri yola dik kaydırılır (zincirde kesim yoksa hepsi)
     const off=new Set(cuts);
-    cuts.forEach(m=>{ const pts=movePts(m), n=nrm(m), A=m.arc;
+    // hareket bazında taraf: model varsa ofseti modele daha yakın olan taraf; yoksa zincir tarafı.
+    // Modelden karar çıkmazsa, bir önceki kesimin üzerinden geri dönen (ters yönlü) kesim retract gibi ötelenir.
+    const dirOf=m=>{ const dz=m.z1-m.z0, dr=(m.x1-m.x0)/2, L=Math.hypot(dz,dr); return L>EPS?[dz/L,dr/L]:null; };
+    let prevCut=null;
+    cuts.forEach(m=>{ m._sd=side;
+      let decided=false;
+      if(G && G.segs.length){
+        const pts=movePts(m), n=nrm(m), step=Math.max(1, Math.floor(pts.length/6)), D=8*R; let dp=0, dm=0, cnt=0;
+        for(let k=0;k<pts.length;k+=step){ const q=pts[k], v=n[k]; dp+=mdDist(G, q[0]+R*v[0], q[1]+R*v[1], D); dm+=mdDist(G, q[0]-R*v[0], q[1]-R*v[1], D); cnt++; }
+        dp/=cnt; dm/=cnt;
+        if(Math.min(dp,dm) < 4*R && Math.abs(dp-dm) > 0.3*R){ m._sd = dp<dm ? 1 : -1; decided=true; }
+      }
+      if(!decided && !m.arc && prevCut && !prevCut.arc){ const a=dirOf(prevCut), b=dirOf(m);
+        if(a && b && a[0]*b[0]+a[1]*b[1] < -0.9) off.delete(m); }
+      prevCut=m; });
+    [...off].forEach(m=>{ const side=m._sd, pts=movePts(m), n=nrm(m), A=m.arc;
       // yay yarıçapı uç radyusundan küçük ve ofset yayın merkezine doğruysa yay ters dönerdi → uç merkezde kalır
       const inward = A && (side*(A.cw?-1:1)) > 0;   // sol normal CCW yayda merkeze bakar
       if(A && inward && A.R <= R) m.tp=pts.map(()=>[A.cz, A.cr]);
@@ -1516,6 +1560,8 @@ function ensureTip(it){
       const pa=movePts(a), pb=movePts(b), V=pa[pa.length-1];
       if(!same(V, pb[0])) continue;
       const e1=a.tp[a.tp.length-1], s2=b.tp[0]; if(same(e1,s2)) continue;
+      if(a.side!==b.side){ a.tp.push(s2.slice()); continue; }
+      const side=a.side;
       const ta=nrm(a), tb=nrm(b), n1=ta[ta.length-1], n2=tb[0];
       const d1=[n1[1],-n1[0]], d2=[n2[1],-n2[0]];              // yön = normal'in sağa dönmüşü
       const cr=d1[0]*d2[1]-d1[1]*d2[0];
@@ -1538,7 +1584,7 @@ function ensureTip(it){
     // engage / retract / diğer ilerlemeler: yön değiştirince uç karşı tarafa atlamasın diye
     // komşu kesimin uç noktasındaki ofset vektörü kadar ötelenir (engage → sonraki kesimin başı, retract → önceki kesimin sonu)
     const vecAt=(m,end)=>{ const q=movePts(m), t=m.tp, a=end?q[q.length-1]:q[0], b=end?t[t.length-1]:t[0]; return [b[0]-a[0], b[1]-a[1]]; };
-    ch.forEach((m,idx)=>{ if(off.has(m)) return;
+    ch.forEach((m,idx)=>{ if(off.has(m)) return; delete m._sd;
       let pv=null, nv=null;
       for(let q=idx-1;q>=0;q--) if(off.has(ch[q])){ pv=vecAt(ch[q],true); break; }
       for(let q=idx+1;q<ch.length;q++) if(off.has(ch[q])){ nv=vecAt(ch[q],false); break; }
@@ -1555,7 +1601,7 @@ function ensureTip(it){
 }
 function tipUi(){
   const m=tipMode(); $('pTipSet').style.display = m==='c' ? 'none' : '';
-  $('pTipSideL').style.display = m==='e' ? '' : 'none'; $('pTipDirL').style.display = m==='v' ? '' : 'none';
+  $('pTipSideL').style.display = $('pTipMdL').style.display = m==='e' ? '' : 'none'; $('pTipDirL').style.display = m==='v' ? '' : 'none';
   const sel=allItems().filter(({it})=>PV.sel.has(it._id) && it.path && it.path.length);
   const rs=[...new Set(sel.map(({it})=>it.radius).filter(r=>r!=null && r>0))], miss=sel.filter(({it})=>!(it.radius>0)).length;
   $('pTipInfo').innerHTML = m==='c' ? '' : (rs.length ? 'Item radyusu: '+rs.map(r=>'R'+r).join(', ') : '') +
@@ -1744,10 +1790,10 @@ function pathPlay(){
   document.querySelectorAll('input[data-pk]').forEach(el=>el.addEventListener('change',()=>{ PV.show[el.dataset.pk]=el.checked; PV.hover=null; pathInfo(); pathDraw(); }));
   ['pArrow','pPts','pDim'].forEach(id=>$(id).addEventListener('change', pathDraw));
   $('pLead').addEventListener('change', renderPath);
-  try{ const t=JSON.parse(localStorage.getItem('cncYolUc')||'null'); if(t){ $('pTip').value=t.m||'c'; $('pTipInv').checked=!!t.inv; $('pTipDir').value=t.dir||'mm'; $('pTipR').value=t.r||0; $('pTipCtr').checked=!!t.ctr; } }catch(e){}
-  const tipSet=()=>{ try{ localStorage.setItem('cncYolUc', JSON.stringify({m:$('pTip').value, inv:$('pTipInv').checked, dir:$('pTipDir').value, r:$('pTipR').value, ctr:$('pTipCtr').checked})); }catch(e){}
+  try{ const t=JSON.parse(localStorage.getItem('cncYolUc')||'null'); if(t){ $('pTip').value=t.m||'c'; $('pTipInv').checked=!!t.inv; $('pTipDir').value=t.dir||'mm'; $('pTipR').value=t.r||0; $('pTipCtr').checked=!!t.ctr; if(t.md===false) $('pTipMd').checked=false; } }catch(e){}
+  const tipSet=()=>{ try{ localStorage.setItem('cncYolUc', JSON.stringify({m:$('pTip').value, inv:$('pTipInv').checked, dir:$('pTipDir').value, r:$('pTipR').value, ctr:$('pTipCtr').checked, md:$('pTipMd').checked})); }catch(e){}
     PV.hover=null; pathCollect(false); };
-  ['pTip','pTipInv','pTipDir','pTipR','pTipCtr'].forEach(id=>$(id).addEventListener('change', tipSet));
+  ['pTip','pTipInv','pTipDir','pTipR','pTipCtr','pTipMd'].forEach(id=>$(id).addEventListener('change', tipSet));
   tipUi();
   try{ const y=JSON.parse(localStorage.getItem('cncYolYon')||'null'); if(y){ $('pSwap').value=y.swap?'x':'z'; $('pFx').checked=!!y.fx; $('pFz').checked=!!y.fz; } }catch(e){}
   oriRead();
@@ -1996,7 +2042,7 @@ function mdScale(){ const du=mdUnit(), pu=unit(); if(du==='same'||du===pu) retur
 function mdSave(){ try{ localStorage.setItem('cncModelYer', JSON.stringify(MD.cfg)); }catch(e){} }
 function mdPlace(){
   if(!MD.dxf) return;
-  const c=MD.cfg; MD.lastScale=mdScale(); MD.xf=makeXf({ ox:+c.ox||0, oy:+c.oy||0, zDir:c.zDir, xDir:c.xDir, scale:mdScale() });
+  MD.ver=(MD.ver||0)+1; const c=MD.cfg; MD.lastScale=mdScale(); MD.xf=makeXf({ ox:+c.ox||0, oy:+c.oy||0, zDir:c.zDir, xDir:c.xDir, scale:mdScale() });
   MD.paths.forEach(p=>{ p.pts = MD.xf.ok ? p.dpts.map(q=>MD.xf.toP(q[0],q[1])) : []; p._ok=null; });
   $('pDxfWarn').textContent = MD.xf.ok ? '' : 'Z ve X yönü aynı eksende olamaz.';
 }
@@ -2029,7 +2075,7 @@ function mdUi(){
 function mdSetOrigin(dx, dy){
   const c=MD.cfg, s=mdScale(), zd=DIRV[c.zDir], xd=DIRV[c.xDir], z=+c.pz||0, r=(+c.px||0)/2;
   c.ox = dx - s*(z*zd[0] + r*xd[0]); c.oy = dy - s*(z*zd[1] + r*xd[1]);
-  mdSave(); mdPlace(); mdUi(); PV.view=null; pathDraw();
+  mdSave(); mdPlace(); mdUi(); PV.view=null; pathCollect(false);
 }
 function mdPickAt(mx, my){
   // en yakın çizim köşesi (20 px içinde), yoksa imlecin olduğu yer
@@ -2055,12 +2101,12 @@ function mdDraw(ctx, SX, SY){
   $('pDxfClr').onclick=()=>{ MD.dxf=null; MD.paths=[]; mdUi(); PV.view=null; pathCollect(false); };
   const upd=()=>{ const c=MD.cfg; c.zDir=$('mZ').value; c.xDir=$('mX').value; c.unit=$('mU').value;
     const ox=parseFloat($('mOx').value), oy=parseFloat($('mOy').value); if(isFinite(ox)) c.ox=ox; if(isFinite(oy)) c.oy=oy;
-    mdSave(); mdPlace(); PV.view=null; pathDraw(); };
+    mdSave(); mdPlace(); PV.view=null; pathCollect(false); };
   ['mZ','mX','mU','mOx','mOy'].forEach(id=>$(id).addEventListener('change', upd));
   ['mPz','mPx'].forEach(id=>$(id).addEventListener('change',()=>{ const v=parseFloat($(id).value); MD.cfg[id==='mPz'?'pz':'px']=isFinite(v)?v:0; mdSave(); }));
   $('mPick').onclick=()=>{ MD.pick=!MD.pick; $('mPick').classList.toggle('on', MD.pick); $('cv').style.cursor=MD.pick?'copy':''; };
-  $('pModel').addEventListener('change', pathDraw); $('mGray').addEventListener('change', pathDraw);
-  $('mLayers').addEventListener('change',e=>{ const k=e.target.dataset.ml; if(k==null) return; if(e.target.checked) MD.hide.delete(k); else MD.hide.add(k); pathDraw(); });
+  $('pModel').addEventListener('change', ()=>pathCollect(false)); $('mGray').addEventListener('change', pathDraw);
+  $('mLayers').addEventListener('change',e=>{ const k=e.target.dataset.ml; if(k==null) return; if(e.target.checked) MD.hide.delete(k); else MD.hide.add(k); pathCollect(false); });
   const w=$('cvWrap');
   ['dragenter','dragover'].forEach(ev=>w.addEventListener(ev,e=>{ e.preventDefault(); }));
   w.addEventListener('drop',e=>{ e.preventDefault(); readFiles(e.dataTransfer.files); });
