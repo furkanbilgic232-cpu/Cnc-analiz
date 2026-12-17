@@ -393,7 +393,7 @@
     <div class="scroll" id="tPath"><span class="empty">Henüz program yüklenmedi.</span></div>
     <div class="note">
       <p>Çizim holder / kesici uç şeklini dikkate almaz; programdaki X/Z noktaları (X çap → yarıçap olarak çizilir) ve G02/G03 yayları (R veya I/K) doğrudan çizilir. G28 ve takım değişimi yolu böler.</p>
-      <p><b>Yol referansı:</b> Programlanan nokta insert merkezi kabul edilir. <i>Insert ucu – radyus ofseti</i> seçilince yol, item'ın <code>RAD …</code> değeri kadar yola dik kaydırılır (kesen kenar): kesim tarafı her zincirde giriş/çıkış (hava) noktalarından otomatik bulunur, gerekirse ters çevrilir; dış köşelerde R yayı eklenir, iç köşeler kırpılır. <i>Hayali uç noktası</i> seçilince tüm yol seçilen uç yönünde X ve Z'de R kadar kaydırılır. Hareket bilgisinde uç koordinatları da gösterilir; kesim yolu uzunlukları programlanan yola göredir.</p>
+      <p><b>Yol referansı:</b> Programlanan nokta insert merkezi kabul edilir. <i>Insert ucu – radyus ofseti</i> seçilince yol, item'ın <code>RAD …</code> değeri kadar yola dik kaydırılır (kesen kenar): kesim tarafı DXF modeli yüklüyse her harekette modele göre, değilse giriş hareketinin malzemeye yaklaştığı / çıkış hareketinin uzaklaştığı yönden (bu da belirsizse zincirin hava noktalarından) bulunur, gerekirse ters çevrilir; dış köşelerde R yayı eklenir, iç köşeler kırpılır. <i>Hayali uç noktası</i> seçilince tüm yol seçilen uç yönünde X ve Z'de R kadar kaydırılır. Hareket bilgisinde uç koordinatları da gösterilir; kesim yolu uzunlukları programlanan yola göredir.</p>
       <p><b>Sınıflandırma:</b> G00 = <b>hızlı</b>. İki G00 arasındaki ilerleme hareketleri bir <i>zincir</i> oluşturur.
       İş mili dönerken G95 (veya G32) hareketleri <b style="color:var(--p-cut)">kesim</b> sayılır; ancak art arda gelen kesim hareketlerinde birden fazla F varsa, en uzun yolu yapan F <i>ana F</i> kabul edilir:
       ana F'ten önceki farklı F'li hareketler <b style="color:var(--p-eng)">engage</b>, sonrakiler <b style="color:var(--p-ret)">retract</b> olur.
@@ -1527,7 +1527,16 @@ function ensureTip(it){
         const mz=(a[0]+b[0])/2, mr=(a[1]+b[1])/2;
         air.forEach(A=>{ const vz=A[0]-mz, vr=A[1]-mr, vl=Math.hypot(vz,vr); if(vl<EPS) return; sc+=L*((-dr/L)*vz+(dz/L)*vr)/vl; }); } });
     let side;   // +1: kesen kenar yolun solunda, −1: sağında
-    if(Math.abs(sc)>1e-9) side = sc>0 ? -1 : 1;
+    // 1. öncelik: giriş hareketi malzemeye doğru gelir, çıkış hareketi malzemeden uzaklaşır.
+    //    İlk kesimden hemen önceki hareketin yönü ve son kesimden hemen sonraki hareketin yönü, kesimin sol normaline göre bakılır.
+    const dirEnd=(m,end)=>{ const q=movePts(m), a=end?q[q.length-2]:q[0], b=end?q[q.length-1]:q[1], dz=b[0]-a[0], dr=b[1]-a[1], L=Math.hypot(dz,dr); return L>EPS?[dz/L,dr/L]:null; };
+    const fi=ch.indexOf(cuts[0]), li=ch.indexOf(cuts[cuts.length-1]);
+    const app = fi>0 ? ch[fi-1] : P[i-1], ret = li<ch.length-1 ? ch[li+1] : P[j];
+    let av=0;
+    if(app){ const d=dirEnd(app,true), n=nrm(cuts[0])[0]; if(d) av += d[0]*n[0]+d[1]*n[1]; }
+    if(ret){ const d=dirEnd(ret,false), nn=nrm(cuts[cuts.length-1]), n=nn[nn.length-1]; if(d) av -= d[0]*n[0]+d[1]*n[1]; }
+    if(Math.abs(av)>0.25) side = av>0 ? 1 : -1;
+    else if(Math.abs(sc)>1e-9) side = sc>0 ? -1 : 1;
     else { // belirsiz: dış çap kabul et (malzeme eksene doğru)
       const m=cuts.reduce((x,y)=>y.len>x.len?y:x), dz=m.z1-m.z0; side = dz<0 ? 1 : (dz>0 ? -1 : ((m.x1-m.x0)<0?-1:1)); }
     if(inv) side=-side;
