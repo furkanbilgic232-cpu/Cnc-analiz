@@ -2533,31 +2533,37 @@ function smBodyDir(it){
   return it._smd = (cut!=null && air!=null && air<cut) ? [0,-1] : [0,1];
 }
 function smLen(){ const v=parseFloat($('smLen').value); return v>0 ? v : (unit()==='mm' ? 12 : 0.5); }
-function smBuild(){
+// reg: hesaplanacak bölge (verilmezse kaba parçanın tamamı), hw: istenen hücre boyu
+function smBuild(reg, hw){
   const hp=smPolys(SM.ham), fp=smPolys(SM.fin);
   let z0=Infinity,z1=-Infinity,r0=Infinity,r1=-Infinity;
   hp.forEach(L=>L.forEach(q=>{ z0=Math.min(z0,q[0]); z1=Math.max(z1,q[0]); r0=Math.min(r0,q[1]); r1=Math.max(r1,q[1]); }));
   if(!isFinite(z0)) return null;
-  const span=Math.max(z1-z0, r1-r0, 1e-3); let h=span/1400;
-  while(((z1-z0)/h+4)*((r1-r0)/h+4) > 2.2e6) h*=1.2;
+  const span=Math.max(z1-z0, r1-r0, 1e-3);
+  if(reg){ z0=Math.max(z0,reg[0]); z1=Math.min(z1,reg[1]); r0=Math.max(r0,reg[2]); r1=Math.min(r1,reg[3]); if(!(z1>z0 && r1>r0)) return null; }
+  let h=hw || span/1400;
+  while(((z1-z0)/h+4)*((r1-r0)/h+4) > 3e6) h*=1.15;
   z0-=2*h; r0-=2*h; const W=Math.ceil((z1-z0)/h)+3, H=Math.ceil((r1-r0)/h)+3, N=W*H;
   const G={W,H,z0,r0,h, ham:new Uint8Array(N), fin:new Uint8Array(N), mat:null, who:new Int32Array(N), over:new Uint8Array(N), dist:null, core:null};
   smFill(G, hp, G.ham); if(fp.length) smFill(G, fp, G.fin);
-  // finiş içi tolerans: 2 hücre içeriden (ızgara hatası fazla kesme sayılmasın)
+  // finiş içi tolerans: sınırdan en az max(2 hücre, 0.0005") içerideki hücreler fazla kesme sayılır
   G.core=new Uint8Array(N);
-  for(let j=2;j<H-2;j++) for(let i=2;i<W-2;i++){ const k=j*W+i; if(!G.fin[k]) continue; let ok=1;
-    for(let dj=-2;dj<=2 && ok;dj++) for(let di=-2;di<=2;di++) if(!G.fin[k+dj*W+di]){ ok=0; break; } G.core[k]=ok; }
-  // finişe uzaklık (kalan pay) – iki geçişli yaklaşık uzaklık dönüşümü
-  if(fp.length){ const D=new Float32Array(N), INF=1e9, s2=Math.SQRT2;
-    for(let k=0;k<N;k++) D[k]=G.fin[k]?0:INF;
+  const tolW=Math.max(2*h, unit()==='mm'?0.0127:0.0005);
+  if(fp.length){ const Din=smDT(G, k=>!G.fin[k]); for(let k=0;k<N;k++) G.core[k] = G.fin[k] && Din[k]*h>=tolW ? 1 : 0; }
+  // finişe uzaklık (kalan pay)
+  if(fp.length) G.dist=smDT(G, k=>G.fin[k]);
+  return G;
+}
+// iki geçişli yaklaşık uzaklık dönüşümü: src(k) doğru olan hücrelere uzaklık (hücre biriminde)
+function smDT(G, src){ const {W,H}=G, N=W*H, D=new Float32Array(N), INF=1e9, s2=Math.SQRT2;
+  { for(let k=0;k<N;k++) D[k]=src(k)?0:INF;
     for(let j=0;j<H;j++) for(let i=0;i<W;i++){ const k=j*W+i; let v=D[k];
       if(i>0) v=Math.min(v,D[k-1]+1); if(j>0){ v=Math.min(v,D[k-W]+1); if(i>0) v=Math.min(v,D[k-W-1]+s2); if(i<W-1) v=Math.min(v,D[k-W+1]+s2); } D[k]=v; }
     for(let j=H-1;j>=0;j--) for(let i=W-1;i>=0;i--){ const k=j*W+i; let v=D[k];
-      if(i<W-1) v=Math.min(v,D[k+1]+1); if(j<H-1){ v=Math.min(v,D[k+W]+1); if(i<W-1) v=Math.min(v,D[k+W+1]+s2); if(i>0) v=Math.min(v,D[k+W-1]+s2); } D[k]=v; }
-    G.dist=D; }
-  return G;
+      if(i<W-1) v=Math.min(v,D[k+1]+1); if(j<H-1){ v=Math.min(v,D[k+W]+1); if(i<W-1) v=Math.min(v,D[k+W+1]+s2); if(i>0) v=Math.min(v,D[k+W-1]+s2); } D[k]=v; } }
+  return D;
 }
-function smReset(G){ G.mat=G.ham.slice(); G.who.fill(-1); G.over.fill(0); G.stats=[]; SM.done=0; }
+function smReset(G){ G.mat=G.ham.slice(); G.who.fill(-1); G.over.fill(0); G.stats=[]; G.done=0; G.img=null; }
 // bir hareketi süpür: merkez yolundan R uzaklığındaki malzeme hücreleri silinir
 function smMove(G, k){
   const {mv,it}=PV.moves[k], R=tipR(it) || G.h, {W,H,z0,r0,h}=G, pts=movePts(mv), A=mv.arc, D=smBodyDir(it), Lb=D?smLen():0;
@@ -2586,15 +2592,30 @@ function smMove(G, k){
   st.ap = st.area ? st.tmax-st.tmin+h : 0;
   G.stats[k]=st;
 }
+function smStep(G){ const lim=Math.min(PV.step, PV.moves.length);
+  if(lim<G.done) smReset(G);
+  if(lim>G.done){ for(let k=G.done;k<lim;k++) smMove(G,k); G.done=lim; G.img=null; } }
 function smUpdate(){
   if(!smOn()) return null;
   const key=smKey();
-  if(SM.key!==key){ SM.key=key; SM.g=smBuild(); if(SM.g) smReset(SM.g); SM.img=null; }
+  if(SM.key!==key){ SM.key=key; SM.g=smBuild(); if(SM.g) smReset(SM.g); SM.v=null; SM.vkey=null; }
   const G=SM.g; if(!G) return null;
-  const lim=Math.min(PV.step, PV.moves.length);
-  if(lim<SM.done) smReset(G);
-  if(lim>SM.done){ for(let k=SM.done;k<lim;k++) smMove(G,k); SM.done=lim; SM.img=null; }
+  smStep(G); SM.done=G.done;
+  if(SM.v) smStep(SM.v);
   return G;
+}
+// yakınlaştırınca görünen bölge ekran çözünürlüğünde yeniden hesaplanır (kare kare görünmesin)
+function smViewGrid(G){
+  if(!PV.view || !PV.w) return null;
+  const dpr=window.devicePixelRatio||1, wpp=1/(PV.view.sc*dpr);   // cihaz pikseli başına dünya birimi
+  if(G.h <= wpp*1.3) return null;                                  // genel ızgara zaten yeterince ince
+  const c=[[0,0],[PV.w,0],[0,PV.h],[PV.w,PV.h]].map(([x,y])=>fromHV((x-PV.view.ox)/PV.view.sc, (PV.view.oy-y)/PV.view.sc));
+  const m=40/PV.view.sc, reg=[Math.min(...c.map(q=>q[0]))-m, Math.max(...c.map(q=>q[0]))+m, Math.min(...c.map(q=>q[1]))-m, Math.max(...c.map(q=>q[1]))+m];
+  const hv=Math.max(wpp, G.h/400), vkey=SM.key+'|'+reg.map(v=>v.toPrecision(6)).join(',')+'|'+hv.toPrecision(4);
+  if(SM.vkey===vkey) return SM.v;
+  clearTimeout(SM.vt);
+  SM.vt=setTimeout(()=>{ if(!smOn() || SM.g!==G) return; const V=smBuild(reg, hv); if(V){ smReset(V); smStep(V); } SM.v=V; SM.vkey=vkey; pathDraw(); }, 150);
+  return null;   // hazırlanırken genel ızgara (yumuşatılmış) gösterilir
 }
 function smApMax(G){ let m=0; G.stats.forEach(s=>{ if(s && !s.rap && s.ap>m) m=s.ap; }); return m; }
 function heat(t){ t=Math.max(0,Math.min(1,t)); const c=[[59,130,246],[16,185,129],[245,158,11],[239,68,68]], x=t*3, i=Math.min(2,Math.floor(x)), f=x-i;
@@ -2604,11 +2625,11 @@ function smImage(G){
   const mode=$('smMode').value, {W,H}=G, N=W*H, cv=document.createElement('canvas'); cv.width=W; cv.height=H;
   const cx=cv.getContext('2d'), im=cx.createImageData(W,H), d=im.data;
   const itemIdx=new Map(); PV.moves.forEach(x=>{ if(!itemIdx.has(x.it)) itemIdx.set(x.it, itemIdx.size); });
-  const apM=smApMax(G)||1; let payM=0;
+  const apM=smApMax(SM.g)||1; let payM=0;
   if(G.dist && mode==='pay') for(let q=0;q<N;q++) if(G.mat[q] && !G.fin[q] && G.dist[q]>payM) payM=G.dist[q];
   for(let q=0;q<N;q++){ let c=null, a=255;
     if(G.over[q]) c=[220,38,38];
-    else if(G.who[q]>=0){ const st=G.stats[G.who[q]];
+    else if(G.who[q]>=0){ const st=SM.g.stats[G.who[q]] || G.stats[G.who[q]];
       if(mode==='ap') c=st.rap?[220,38,38]:heat(st.ap/apM);
       else if(mode==='pay'){ c=[226,232,240]; }
       else c=st.rap?[220,38,38]:hex2(SMPAL[itemIdx.get(PV.moves[G.who[q]].it)%SMPAL.length]);
@@ -2617,25 +2638,27 @@ function smImage(G){
       if(G.fin[q] || !SM.fin) c=[176,186,199];
       else if(mode==='pay' && G.dist) c=heat(G.dist[q]/Math.max(payM,1));
       else c=[250,204,21]; }
-    if(!c) continue; const p=q*4; d[p]=c[0]; d[p+1]=c[1]; d[p+2]=c[2]; d[p+3]=a; }
+    if(!c) continue; if(a===255) a=230; const p=q*4; d[p]=c[0]; d[p+1]=c[1]; d[p+2]=c[2]; d[p+3]=a; }
   cx.putImageData(im,0,0); return cv;
 }
 function smDraw(ctx){
   const G=smUpdate(); if(!G) return;
-  if(!SM.img) SM.img=smImage(G);
   const dpr=window.devicePixelRatio||1, {sc,ox,oy}=PV.view, S=(z,r)=>{ const [hh,vv]=toHV(z,r); return [ox+hh*sc, oy-vv*sc]; };
-  const P0=S(G.z0,G.r0), Pz=S(G.z0+G.h,G.r0), Pr=S(G.z0,G.r0+G.h);
-  ctx.save(); ctx.imageSmoothingEnabled=false;
-  ctx.setTransform(dpr*(Pz[0]-P0[0]), dpr*(Pz[1]-P0[1]), dpr*(Pr[0]-P0[0]), dpr*(Pr[1]-P0[1]), dpr*P0[0], dpr*P0[1]);
-  ctx.drawImage(SM.img, 0, 0); ctx.restore();
+  const put=(X)=>{ if(!X.img) X.img=smImage(X);
+    const P0=S(X.z0,X.r0), Pz=S(X.z0+X.h,X.r0), Pr=S(X.z0,X.r0+X.h);
+    ctx.save(); ctx.imageSmoothingEnabled = X===G; ctx.imageSmoothingQuality='high';
+    ctx.setTransform(dpr*(Pz[0]-P0[0]), dpr*(Pz[1]-P0[1]), dpr*(Pr[0]-P0[0]), dpr*(Pr[1]-P0[1]), dpr*P0[0], dpr*P0[1]);
+    ctx.drawImage(X.img, 0, 0); ctx.restore(); };
+  const V=smViewGrid(G); put(V || G);   // ince ızgara görünen bölgenin tamamını kapsar
   // finiş konturu
   const fp=smPolys(SM.fin); if(fp.length){ ctx.save(); ctx.strokeStyle='#1c2430'; ctx.lineWidth=1.2; ctx.beginPath();
     fp.forEach(L=>{ L.forEach((q,i)=>{ const p=S(q[0],q[1]); i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]); }); ctx.closePath(); }); ctx.stroke(); ctx.restore(); }
   smSummary(G);
 }
-function smAt(z,r){ const G=SM.g; if(!smOn() || !G) return ''; const i=Math.floor((z-G.z0)/G.h), j=Math.floor((r-G.r0)/G.h);
-  if(i<0||j<0||i>=G.W||j>=G.H) return ''; const q=j*G.W+i;
-  if(G.who[q]>=0){ const st=G.stats[G.who[q]], {mv,it}=PV.moves[G.who[q]];
+function smAt(z,r){ if(!smOn() || !SM.g) return '';
+  const inG=X=>{ const i=Math.floor((z-X.z0)/X.h), j=Math.floor((r-X.r0)/X.h); return (i<0||j<0||i>=X.W||j>=X.H) ? -1 : j*X.W+i; };
+  let G=SM.v && SM.v.done===SM.g.done && inG(SM.v)>=0 ? SM.v : SM.g; const q=inG(G); if(q<0) return '';
+  if(G.who[q]>=0){ const st=SM.g.stats[G.who[q]], {mv,it}=PV.moves[G.who[q]];
     return `   ▸ kesen: item ${it.item} · ${mv.n||'satır '+mv.line}${st.rap?' · G00 ile malzemeye girdi!':' · ap '+fc(st.ap)}${G.over[q]?' · FİNİŞ İÇİNE GİRDİ':''}`; }
   if(G.mat[q]) return G.fin[q] ? '   ▸ parça (finiş)' : `   ▸ kalan malzeme${G.dist?' · finişe '+fc(G.dist[q]*G.h):''}`;
   return ''; }
@@ -2665,9 +2688,9 @@ const SM_EX = {
   const ld=(kind)=>e=>{ const f=e.target.files[0]; if(f){ f.text().then(t=>smLoad(kind, f.name, t)); } e.target.value=''; };
   $('smHamBtn').onclick=()=>$('smHamFi').click(); $('smFinBtn').onclick=()=>$('smFinFi').click();
   $('smHamFi').onchange=ld('ham'); $('smFinFi').onchange=ld('fin');
-  $('smClr').onclick=()=>{ SM.ham=null; SM.fin=null; SM.g=null; SM.key=null; SM.ver++; smUi(); mdUi(); PV.view=null; pathDraw(); };
+  $('smClr').onclick=()=>{ SM.ham=null; SM.fin=null; SM.g=null; SM.v=null; SM.key=null; SM.ver++; smUi(); mdUi(); PV.view=null; pathDraw(); };
   $('smShow').onchange=()=>{ PV.view=null; pathDraw(); };
-  $('smMode').onchange=()=>{ SM.img=null; pathDraw(); };
+  $('smMode').onchange=()=>{ if(SM.g) SM.g.img=null; if(SM.v) SM.v.img=null; pathDraw(); };
   $('smDir').onchange=$('smLen').onchange=()=>{ allItems().forEach(({it})=>{ delete it._smd; }); pathDraw(); };
   $('smEx').onclick=()=>{ if(!programs.some(p=>p.file==='talas_program.nc')) addProgram('talas_program.nc', SM_EX.prog);
     MD.cfg.ox=0; MD.cfg.oy=0; MD.cfg.zDir='R'; MD.cfg.xDir='U'; MD.cfg.unit='auto'; mdSave();
