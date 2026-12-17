@@ -411,7 +411,7 @@
       <input type="file" id="wFi" accept=".docx" multiple style="display:none">
       <label style="margin-left:12px;font-size:13px;color:var(--mute)">Tolerans <input id="wTol" type="number" step="any" min="0" value="0.0005" class="ed"></label>
       <span id="wSt" class="dim"></span></div>
-    <div class="note" style="margin:0 0 10px">.docx dosyasını buraya ya da üstteki program alanına sürükleyebilirsin. Her sayfadaki <code>ITEM …</code> başlığından sonraki yazılar okunur; ölçüler (<code>A/C</code>, <code>GAGE</code>, <code>FINISH</code>, <code>REF</code>) yalnız AutoCAD'den yapıştırılan çizimin içinden (EMF/WMF) alınır ve programdaki aynı item'ın mesajlarıyla karşılaştırılır. TOOL, OFFSET ve insert radyusu sayfa metninden okunur.</div>
+    <div class="note" style="margin:0 0 10px">.docx dosyasını buraya ya da üstteki program alanına sürükleyebilirsin. Her sayfadaki <code>ITEM …</code> başlığından sonraki yazılar okunur; ölçüler (<code>A/C</code>, <code>GAGE</code>, <code>FINISH</code>, <code>REF</code>; etiketsiz toleranslı ölçüler <code>.080±.003</code> FINISH sayılır) yalnız AutoCAD'den yapıştırılan çizimin içinden (EMF/WMF) alınır ve programdaki aynı item'ın mesajlarıyla karşılaştırılır. TOOL, OFFSET ve insert radyusu sayfa metninden okunur.</div>
     <div id="wKpi"></div>
     <div class="scroll" id="tWord"><span class="empty">Henüz Word dosyası yüklenmedi.</span></div>
   </div>
@@ -2291,9 +2291,16 @@ function wordParse(s){
   o.ac=[];
   const re=new RegExp('(?:^|[^A-Z0-9])(A\\s*/\\s*C|AFTER\\s*-?\\s*CUT|GA?U?GE(?:\\s*-?\\s*CUT)?|F\\s*/\\s*C|FINISH(?:\\s*-?\\s*CUT)?|REF)\\.?\\s*[:=]?\\s*(Ø|⌀|∅|ø|%%[cC]|DIA\\.?)?\\s*'+NUM,'gi');
   const kindOf=l=>{ l=l.toUpperCase().replace(/\s/g,''); return /^(A\/C|AFTER)/.test(l)?'ac':/^GA/.test(l)?'gc':/^(F\/C|FINISH)/.test(l)?'fc':'rf'; };
-  const scan=(txt,src)=>{ let m; re.lastIndex=0; while((m=re.exec(txt))!==null){ let ax=m[2]?'X':'?'; const tail=txt.slice(re.lastIndex, re.lastIndex+12);
+  const scan=(txt,src)=>{ let m; re.lastIndex=0; const spans=[]; while((m=re.exec(txt))!==null){ spans.push([m.index, re.lastIndex]); let ax=m[2]?'X':'?'; const tail=txt.slice(re.lastIndex, re.lastIndex+12);
       if(!m[2] && /^\s*(DIA|Ø)/i.test(tail)) ax='X'; else if(!m[2] && /^\s*(DROP|DEPTH|Z\b)/i.test(tail)) ax='Z';
-      o.ac.push({v:parseFloat(m[3]), ax, kind:kindOf(m[1]), raw:m[0].replace(/^[^A-Z]/i,'').trim(), src}); } };
+      o.ac.push({v:parseFloat(m[3]), ax, kind:kindOf(m[1]), raw:m[0].replace(/^[^A-Z]/i,'').trim(), src}); }
+    // başında etiket olmayan toleranslı ölçüler → FINISH: ".080±.003", "Ø15.300 +.002/-.001", "15.30 +.002 -.000"
+    const T='(?:\\d+\\.?\\d*|\\.\\d+)';
+    const rt=new RegExp('(Ø|⌀|∅|ø|%%[cC])?\\s*('+T+')\\s*(?:(?:±|%%[pP]|\\+\\s*/\\s*-|\\+-)\\s*('+T+')|\\+\\s*('+T+')\\s*/?\\s*-\\s*('+T+'))','g');
+    while((m=rt.exec(txt))!==null){ const a=m.index+(m[0].length-m[0].trimStart().length), b=rt.lastIndex; if(spans.some(([x,y])=>a<y && b>x)) continue;
+      if(a>0 && /[\w.]/.test(txt[a-1])) continue;
+      const lo = m[3]!=null ? -parseFloat(m[3]) : -parseFloat(m[5]), hi = m[3]!=null ? parseFloat(m[3]) : parseFloat(m[4]);
+      o.ac.push({v:parseFloat(m[2]), ax:m[1]?'X':'?', kind:'fc', tol:[lo,hi], raw:m[0].trim().replace(/%%[pP]/g,'±').replace(/%%[cC]/g,'Ø'), src}); } };
   // aynı çizimin yazıları sırasıyla birleştirilir (etiket ile sayı ayrı yazı olarak gelmiş olabilir)
   s.draw.forEach((dw,k)=>{ if(dw.texts.length) scan(dw.texts.join('  '), 'çizim'+(s.draw.length>1?' '+(k+1):'')); });
   return o;
@@ -2335,7 +2342,7 @@ function renderWord(){
     const oOk = !s.offset || !it ? null : parseInt(s.offset,10)===parseInt(it.offset,10);
     const rOk = s.rad==null || !it || it.radius==null ? null : Math.abs(s.rad-it.radius)<1e-6;
     if(tOk===false) probs.push('takım'); if(oOk===false) probs.push('offset'); if(rOk===false) probs.push('radyus');
-    const acBad=it ? s.ac.filter(a=>{ const b=wCompare(a,it); return !b || Math.abs(b.d)>tol || b.other; }).length : 0;
+    const acBad=it ? s.ac.filter(a=>{ const b=wCompare(a,it); if(!b || b.other) return true; if(a.tol && -b.d>=a.tol[0]-1e-9 && -b.d<=a.tol[1]+1e-9) return false; return Math.abs(b.d)>tol; }).length : 0;
     if(acBad) probs.push(acBad+' ölçü');
     if(!it) nNo++;
     const mk=(v,okv)=>v==null||v===''?na:(okv===false?`<b class="warn">${xesc(v)}</b>`:xesc(v));
@@ -2349,9 +2356,9 @@ function renderWord(){
   let g=`<table><thead><tr><th>Item</th><th>Tür</th><th>Kaynak</th><th>Çizimdeki yazı</th><th class="n">Değer</th><th>Eksen</th><th class="n sep">Programdaki en yakın</th><th>Program kaynağı</th><th class="n">Fark</th><th>Durum</th></tr></thead><tbody>`;
   let any=false;
   rows.forEach(({s,m})=>s.ac.forEach(a=>{ any=true; nAc++;
-    const b=m?wCompare(a,m.it):null, good=b && Math.abs(b.d)<=tol && !b.other; if(m && !good) nBad++;
+    const b=m?wCompare(a,m.it):null, inTol=b && !b.other && a.tol && -b.d>=a.tol[0]-1e-9 && -b.d<=a.tol[1]+1e-9, good=b && (Math.abs(b.d)<=tol || inTol) && !b.other; if(m && !good) nBad++;
     g+=`<tr class="${m&&!good?'rbad':''}"><td><b>${xesc(s.item)}</b></td><td>${KIND[a.kind]}</td><td>${xesc(a.src)}</td><td>${xesc(a.raw)}</td><td class="n"><b>${f4(a.v)}</b></td><td>${a.ax==='X'?'Ø':a.ax==='Z'?'Z':'?'}</td>
-      <td class="n sep">${b?f4(b.v):na}</td><td>${b?xesc(b.src):na}</td><td class="n">${b?(b.d>0?'+':'')+(Math.round(b.d*10000)/10000).toFixed(4):''}</td><td>${!m?'<span class="dim">item programda yok</span>':good?ok:b&&b.other?'<span class="st wrn">değer başka mesajda</span>':bad(b?'':'karşılık yok')}</td></tr>`; }));
+      <td class="n sep">${b?f4(b.v):na}</td><td>${b?xesc(b.src):na}</td><td class="n">${b?(b.d>0?'+':'')+(Math.round(b.d*10000)/10000).toFixed(4):''}</td><td>${!m?'<span class="dim">item programda yok</span>':good?(Math.abs(b.d)<=tol?ok:'<span class="st ok">tolerans içinde</span>'):b&&b.other?'<span class="st wrn">değer başka mesajda</span>':bad(b?'':'karşılık yok')}</td></tr>`; }));
   $('tWordAc').innerHTML = any ? g+'</tbody></table>' : '<span class="empty">Çizimde A/C, GAGE, FINISH veya REF ölçüsü okunamadı. Çizim yazıları aşağıda listelenmiyorsa, AutoCAD yazıları çizgi olarak kopyalamış olabilir (SHX yazı tipi).</span>';
   // ham yazılar
   let r=`<table><thead><tr><th>Word dosyası</th><th>Item</th><th>Word metni</th><th>Çizim(ler)</th></tr></thead><tbody>`;
@@ -2369,7 +2376,7 @@ function wordSheets(){
   const s1=[['Word dosyası','Item','Açıklama','Takım (Word)','Takım (program)','Offset (Word)','Offset (program)','Insert R (Word)','RAD (program)','Malzeme (Word)','Malzeme (program)','Ölçü sayısı']];
   rows.forEach(({doc,s,m})=>{ const it=m&&m.it; s1.push([doc.name, s.item, s.desc, s.tool||'', it?'T'+tkey(it):'', s.offset||'', it?it.offset||'':'', s.rad==null?'':s.rad, it&&it.radius!=null?it.radius:'', s.mat||'', it?it.material:'', s.ac.length]); });
   const s2=[['Item','Tür','Kaynak','Çizim yazısı','Değer','Eksen','Programdaki en yakın','Program kaynağı','Fark','Durum']];
-  rows.forEach(({s,m})=>s.ac.forEach(a=>{ const b=m?wCompare(a,m.it):null; s2.push([s.item, KTXT[a.kind], a.src, a.raw, n4(a.v), a.ax==='X'?'Ø':a.ax, b?n4(b.v):'', b?b.src:'', b?n4(b.d):'', !m?'item programda yok':b&&b.other?'değer başka mesajda':b&&Math.abs(b.d)<=tol?'uygun':'farklı']); }));
+  rows.forEach(({s,m})=>s.ac.forEach(a=>{ const b=m?wCompare(a,m.it):null; s2.push([s.item, KTXT[a.kind], a.src, a.raw, n4(a.v), a.ax==='X'?'Ø':a.ax, b?n4(b.v):'', b?b.src:'', b?n4(b.d):'', !m?'item programda yok':b&&b.other?'değer başka mesajda':b&&Math.abs(b.d)<=tol?'uygun':b&&a.tol&&-b.d>=a.tol[0]-1e-9&&-b.d<=a.tol[1]+1e-9?'tolerans içinde':'farklı']); }));
   return [{name:'Word Talimatı', rows:s1, widths:[24,8,22,12,14,12,14,14,12,14,14,10]}, {name:'Word Ölçüler', rows:s2, widths:[8,12,10,22,11,7,18,24,10,12]}];
 }
 async function loadDocx(name, buf){
