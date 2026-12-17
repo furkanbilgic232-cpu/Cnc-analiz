@@ -358,6 +358,8 @@
           <label class="op" style="flex-direction:column;gap:3px">Insert kenarı yönü (uçtan gövdeye)
             <select id="smDir"><option value="auto">Otomatik (item'a göre)</option><option value="+X">+X (dış çap)</option><option value="-X">−X (iç çap)</option><option value="+Z">+Z</option><option value="-Z">−Z</option><option value="0">Yok – yalnız uç radyusu</option></select></label>
           <div class="mgrid"><span>Kenar boyu</span><input id="smLen" type="number" step="any" min="0" placeholder="otomatik"></div>
+          <label class="op" style="flex-direction:column;gap:3px">Programlanan nokta (X / Z referansı)
+            <select id="smRef" style="max-width:100%"><option value="auto">Otomatik (DXF'e göre)</option><option value="c">X, Z: merkez</option><option value="z">Z: uç · X: merkez</option><option value="x">X: uç · Z: merkez</option><option value="v">X, Z: uç (hayali)</option></select></label>
         </div>
         <div class="ptitle">Model (2D DXF)</div>
         <div class="row" style="margin:0 0 6px"><button id="pDxfBtn" class="ghost sm">DXF yükle</button><button id="pDxfClr" class="ghost sm" disabled>Kaldır</button></div>
@@ -2538,7 +2540,7 @@ function smMask(G, polys, out, seed){
   let n=0; for(let k=0;k<N;k++){ out[k]=vis[k]?0:1; n+=out[k]; }
   return n;
 }
-function smKey(){ return [SM.ver, JSON.stringify(MD.cfg), unit(), [...PV.sel].join(','), $('pTipR').value, PV.moves.length, $('smDir').value, $('smLen').value].join('|'); }
+function smKey(){ return [SM.ver, JSON.stringify(MD.cfg), unit(), [...PV.sel].join(','), $('pTipR').value, PV.moves.length, $('smDir').value, $('smLen').value, $('smRef').value].join('|'); }
 // insert kenarının yönü (z, r): otomatik = hava tarafı (G00 / giriş-çıkış noktaları kesimin üstündeyse +X, altındaysa −X)
 function smBodyDir(it){
   const v=$('smDir').value;
@@ -2548,6 +2550,36 @@ function smBodyDir(it){
   const mean=f=>{ let s=0,n=0; it.path.forEach(m=>{ if(f(m)){ s+=m.x0+m.x1; n+=2; } }); return n?s/n:null; };
   const cut=mean(m=>m.t==='cut'), air=mean(m=>m.t==='rap') ?? mean(m=>m.t==='eng'||m.t==='ret');
   return it._smd = (cut!=null && air!=null && air<cut) ? [0,-1] : [0,1];
+}
+// finişe işaretli uzaklık (dışarıda +, içeride −); ızgara yoksa null
+function smSd(z,r){ for(let X=SM.g; X; X=X.P){ const v=smCellOf(X,z,r); if(v<0) continue; if(!X.dist || !X.din) return null; return X.fin[v] ? -X.din[v]*X.h : X.dist[v]*X.h; } return null; }
+// bir item için programlanan noktanın insert merkezine göre kaydırması: merkez = program + o
+//  Aday: Z ve/veya X'te ±R. Finiş DXF'i varsa her aday için takımın finiş içine ne kadar girdiği ölçülür.
+function smRefEval(it, o, R){ let pen=-Infinity, con=0, tot=0; const g=SM.g, st=Math.max(g.h*1.5, 1e-4), tol=Math.max(3*g.h, unit()==='mm'?0.05:0.002);
+  PV.moves.forEach(({mv,it:i2})=>{ if(i2!==it || mv.k==='r') return; const P=movePts(mv);
+    for(let s=1;s<P.length;s++){ const a=P[s-1], b=P[s], n=Math.max(1, Math.ceil(Math.hypot(b[0]-a[0], b[1]-a[1])/st));
+      for(let k=(s===1?0:1);k<=n;k++){ const t=k/n, sd=smSd(a[0]+(b[0]-a[0])*t+o[0], a[1]+(b[1]-a[1])*t+o[1]); if(sd==null) continue;
+        const p=R-sd; tot++; if(p>pen) pen=p; if(Math.abs(p)<=tol) con++; } } });
+  return { o, pen: tot?pen:0, con, tot }; }
+function smRefLbl(o){ if(!o[0] && !o[1]) return 'X ve Z: merkez'; const f=(v,ax)=>v?`${ax}: uç (merkez ${v>0?'+':'−'}R)`:`${ax}: merkez`; return f(o[1],'X')+' · '+f(o[0],'Z'); }
+function smRef(it){
+  if(it._smrk===SM.key && it._smr) return it._smr;
+  const mode=$('smRef').value, R=tipR(it); let res={o:[0,0], auto:false};
+  if(mode!=='c' && R>0){
+    const v=[-R,0,R], C=[];
+    v.forEach(a=>v.forEach(b=>{ const zt=!!a, xt=!!b;
+      if(mode==='auto' || (mode==='z'&&zt&&!xt) || (mode==='x'&&xt&&!zt) || (mode==='v'&&zt&&xt)) C.push([a,b]); }));
+    const D=smBodyDir(it), xs=D && D[1]<0 ? -1 : 1;    // dış çapta uç merkezin −X tarafında → merkez = uç + R
+    const def={ z:[R,0], x:[0,xs*R], v:[R,xs*R] }[mode];
+    if(SM.fin && SM.g && SM.g.dist){
+      const tolP=Math.max(2*SM.g.h, unit()==='mm'?0.0127:0.0005), E=C.map(o=>smRefEval(it,o,R)), c0=smRefEval(it,[0,0],R);
+      const ok=E.filter(e=>e.pen<=tolP), best = ok.length ? ok.reduce((x,y)=>y.con>x.con?y:x) : E.reduce((x,y)=>y.pen<x.pen?y:x);
+      if(mode==='auto'){ if(c0.pen>tolP && best.pen < c0.pen-0.5*R) res={o:best.o, auto:true}; }
+      else res={o:best.o};
+      res.pen0=c0.pen; res.pen=smRefEval(it,res.o,R).pen;
+    } else if(def) res={o:def};
+  }
+  it._smrk=SM.key; it._smr=res; return res;
 }
 function smLen(){ const v=parseFloat($('smLen').value); return v>0 ? v : (unit()==='mm' ? 12 : 0.5); }
 function smCellOf(X, z, r){ const i=Math.floor((z-X.z0)/X.h), j=Math.floor((r-X.r0)/X.h); return (i<0||j<0||i>=X.W||j>=X.H) ? -1 : j*X.W+i; }
@@ -2604,10 +2636,10 @@ function smDT(G, src){ const {W,H}=G, N=W*H, D=new Float32Array(N), INF=1e9, s2=
       if(i<W-1) v=Math.min(v,D[k+1]+1); if(j<H-1){ v=Math.min(v,D[k+W]+1); if(i<W-1) v=Math.min(v,D[k+W+1]+s2); if(i>0) v=Math.min(v,D[k+W-1]+s2); } D[k]=v; } }
   return D;
 }
-function smReset(G){ G.mat=G.ham.slice(); G.who.fill(-1); G.over.fill(0); G.stats=[]; G.done=0; G.img=null; }
+function smReset(G){ G._wall=null; G.mat=G.ham.slice(); G.who.fill(-1); G.over.fill(0); G.stats=[]; G.done=0; G.img=null; }
 // bir hareketi süpür: merkez yolundan R uzaklığındaki malzeme hücreleri silinir
 function smMove(G, k){
-  const {mv,it}=PV.moves[k], R=tipR(it) || G.h, {W,H,z0,r0,h}=G, pts=movePts(mv), A=mv.arc, D=smBodyDir(it), Lb=D?smLen():0;
+  const {mv,it}=PV.moves[k], R=tipR(it) || G.h, {W,H,z0,r0,h}=G, o=smRef(it).o, pts=movePts(mv).map(q=>[q[0]+o[0], q[1]+o[1]]), A=mv.arc ? Object.assign({}, mv.arc, {cz:mv.arc.cz+o[0], cr:mv.arc.cr+o[1]}) : null, D=smBodyDir(it), Lb=D?smLen():0;
   const st={k, area:0, over:0, tmin:Infinity, tmax:-Infinity, rap:mv.t==='rap'};
   const dz=mv.z1-mv.z0, dr=(mv.x1-mv.x0)/2, L=Math.hypot(dz,dr)||1, nz=-dr/L, nr=dz/L;
   const R2=R*R, dSeg=(z,r,a,b)=>{ const ez=b[0]-a[0], er=b[1]-a[1], LL=ez*ez+er*er; let t=LL?((z-a[0])*ez+(r-a[1])*er)/LL:0; t=t<0?0:t>1?1:t; const fz=a[0]+t*ez-z, fr=a[1]+t*er-r; return fz*fz+fr*fr; };
@@ -2628,7 +2660,7 @@ function smMove(G, k){
         if(!hit) continue;
         G.mat[q]=0; G.who[q]=k; st.area++;
         if(G.core[q]){ G.over[q]=1; st.over++; const od=G.din[q]*h; if(!(st.overD>=od)) st.overD=od; }
-        const tt = A ? Math.hypot(z-A.cz, r-A.cr) : (z-mv.z0)*nz+(r-mv.x0/2)*nr;
+        const tt = A ? Math.hypot(z-A.cz, r-A.cr) : (z-mv.z0-o[0])*nz+(r-mv.x0/2-o[1])*nr;
         if(tt<st.tmin) st.tmin=tt; if(tt>st.tmax) st.tmax=tt; } } }
   st.ap = st.area ? st.tmax-st.tmin+h : 0;
   G.stats[k]=st;
@@ -2711,6 +2743,37 @@ function smAt(z,r){ if(!smOn() || !SM.g) return '';
     return `   ▸ kesen: item ${it.item} · ${mv.n||'satır '+mv.line}${st.rap?' · G00 ile malzemeye girdi!':' · ap '+fc(st.ap)}${G.over[q]?' · FİNİŞ İÇİNE GİRDİ ('+fc(G.din[q]*G.h)+' derin)':''}`; }
   if(G.mat[q]) return G.fin[q] ? '   ▸ parça (finiş)' : `   ▸ kalan malzeme${G.dist?' · finişe '+fc(G.dist[q]*G.h):''}`;
   return ''; }
+// cidar talaşı: item'ın kaldırdığı her hücre, item bittikten sonra kalan yüzeyin en yakın noktasına bağlanır;
+//  yüzeyin her noktasındaki talaş = o noktaya bağlanan hücrelerin en uzağı (yüzeye dik kalınlık). Item bazında min / max.
+function smWall(G){
+  if(G._wall && G._wall.done===G.done) return G._wall;
+  if(PV.playing) return G._wall || null;
+  const {W,H,h,z0,r0}=G, N=W*H, last=new Map(), res=new Map(), items=[], idx=new Map();
+  for(let k=0;k<G.done;k++) last.set(PV.moves[k].it, k);
+  const I=new Int32Array(N).fill(-1);
+  for(let q=0;q<N;q++){ const k=G.who[q]; if(k<0) continue; const {mv,it}=PV.moves[k]; if(mv.k==='r') continue;
+    let id=idx.get(it); if(id==null){ idx.set(it, id=items.length); items.push(it); } I[q]=id; }
+  const Lof=items.map(it=>last.get(it)), after=(q,id)=>G.ham[q] && (G.mat[q] || G.who[q]>Lof[id]);
+  const seed=new Int32Array(N).fill(-1), dd=new Float64Array(N).fill(1e30);
+  const d2=(q,s)=>{ const dx=q%W-s%W, dy=((q/W)|0)-((s/W)|0); return dx*dx+dy*dy; };
+  const NB=[-1,1,-W,W,-W-1,-W+1,W-1,W+1];
+  for(let q=0;q<N;q++){ const id=I[q]; if(id<0) continue; const i=q%W, j=(q/W)|0; if(i<1||j<1||i>=W-1||j>=H-1) continue;
+    for(const o of NB){ const n=q+o; if(I[n]!==id && after(n,id)){ const c=d2(q,n); if(c<dd[q]){ dd[q]=c; seed[q]=n; } } } }
+  const relax=(q,n)=>{ if(I[n]!==I[q] || seed[n]<0) return; const c=d2(q,seed[n]); if(c<dd[q]){ dd[q]=c; seed[q]=seed[n]; } };
+  for(let it2=0;it2<2;it2++){
+    for(let j=1;j<H-1;j++) for(let i=1;i<W-1;i++){ const q=j*W+i; if(I[q]<0) continue; relax(q,q-1); relax(q,q-W); relax(q,q-W-1); relax(q,q-W+1); }
+    for(let j=H-2;j>0;j--) for(let i=W-2;i>0;i--){ const q=j*W+i; if(I[q]<0) continue; relax(q,q+1); relax(q,q+W); relax(q,q+W+1); relax(q,q+W-1); } }
+  const th=new Float32Array(N), own=new Int32Array(N).fill(-1);
+  for(let q=0;q<N;q++){ const s=seed[q]; if(s<0) continue; const v=Math.sqrt(dd[q]); if(v>th[s]){ th[s]=v; own[s]=I[q]; } }
+  // köşelerde yüzey noktasının payı çok küçük kalabildiği için her nokta, yüzeyde ±3 hücre komşularının en büyüğünü alır
+  const KW=3;
+  for(let s=0;s<N;s++){ if(own[s]<0) continue; const si=s%W, sj=(s/W)|0; let m=0;
+    for(let dj=-KW;dj<=KW;dj++){ const j=sj+dj; if(j<0||j>=H) continue; for(let di=-KW;di<=KW;di++){ const i=si+di; if(i<0||i>=W) continue; const q=j*W+i; if(own[q]===own[s] && th[q]>m) m=th[q]; } }
+    const it=items[own[s]], t=m*h, z=z0+(si+.5)*h, x=2*(r0+(sj+.5)*h);
+    let e=res.get(it); if(!e) res.set(it, e={min:Infinity, max:0, minAt:null, maxAt:null, n:0});
+    e.n++; if(t<e.min){ e.min=t; e.minAt=[z,x]; } if(t>e.max){ e.max=t; e.maxAt=[z,x]; } }
+  return G._wall={done:G.done, res};
+}
 function smSummary(G){
   const el=$('smSum'); if(!el) return;
   const u=unit(), a2=G.h*G.h, by=new Map();
@@ -2734,11 +2797,16 @@ function smSummary(G){
     for(let q=0;q<g0.mat.length;q++){ if(!g0.mat[q]) continue; const z=g0.z0+(q%g0.W+.5)*g0.h, r=g0.r0+(((q/g0.W)|0)+.5)*g0.h; if(z>ho[0]&&z<ho[1]&&r>ho[2]&&r<ho[3]) continue;
       rem+=k2; if(SM.fin && !g0.fin[q]){ remOut+=k2; if(g0.dist && g0.dist[q]*g0.h>payMax) payMax=g0.dist[q]*g0.h; } } }
   const ar=v=>(v*a2).toFixed(u==='mm'?2:4);
-  let h=`<table><thead><tr><th>Item</th><th>Takım</th><th class="n">R</th><th class="n">Kaldırılan alan (${u}²)</th><th class="n">Paso sayısı</th><th class="n">Malzemeye değen hareket</th><th class="n">En büyük paso ap</th><th>Uyarı</th></tr></thead><tbody>`;
+  let h=`<table><thead><tr><th>Item</th><th>Takım</th><th class="n">R</th><th class="n">Kaldırılan alan (${u}²)</th><th class="n">Paso sayısı</th><th class="n">Malzemeye değen hareket</th><th class="n">En büyük paso ap</th><th class="n" title="Item'ın bıraktığı yüzeyde, yüzeye dik kaldırdığı talaş kalınlığı">Cidar talaşı min</th><th class="n">Cidar talaşı max</th><th>Program referansı</th><th>Uyarı</th></tr></thead><tbody>`;
+  const WL=smWall(G), wres=WL?WL.res:new Map(), at=a=>a?`Z${fc(a[0])} XØ${fc(a[1])}`:'';
   const idx=new Map(); PV.moves.forEach(x=>{ if(!idx.has(x.it)) idx.set(x.it, idx.size); });
   by.forEach(o=>{ const w=[]; if(o.over){ const R=tipR(o.it), nearR=R>0 && Math.abs(o.overD-R)<=Math.max(0.3*R, 2*G.h);
-      w.push(`<span class="st bad">finiş içine girdi (${ar(o.over)} ${u}², en derin ${fc(o.overD)})</span>`+(nearR?` <span class="dim" style="font-size:11px">derinlik ≈ uç radyusu: program G41/G42 (radyus telafili) ya da uç noktasına göre yazılmış olabilir</span>`:'')); } if(o.rap) w.push('<span class="st bad">G00 ile malzemeye girdi</span>');
-    h+=`<tr${w.length?' class="rbad"':''}><td><i style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:${SMPAL[idx.get(o.it)%SMPAL.length]}"></i><b>${xesc(o.it.item)}</b> ${xesc(o.it.desc)}</td><td>T${xesc(tkey(o.it))}</td><td class="n">${fc(tipR(o.it)||null)}</td><td class="n">${ar(o.area)}</td><td class="n"><b>${o.passes.length}</b></td><td class="n">${o.mv}</td><td class="n">${o.apMax?fc(o.apMax):''}</td><td>${w.join(' ')||'<span class="dim">—</span>'}</td></tr>`; });
+      w.push(`<span class="st bad">finiş içine girdi (${ar(o.over)} ${u}², en derin ${fc(o.overD)})</span>`+(nearR?` <span class="dim" style="font-size:11px">derinlik ≈ uç radyusu: program G41/G42 (radyus telafili) ya da uç noktasına göre yazılmış olabilir – “Programlanan nokta” ayarına bak</span>`:'')); } if(o.rap) w.push('<span class="st bad">G00 ile malzemeye girdi</span>');
+    h+=`<tr${w.length?' class="rbad"':''}><td><i style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:${SMPAL[idx.get(o.it)%SMPAL.length]}"></i><b>${xesc(o.it.item)}</b> ${xesc(o.it.desc)}</td><td>T${xesc(tkey(o.it))}</td><td class="n">${fc(tipR(o.it)||null)}</td><td class="n">${ar(o.area)}</td><td class="n"><b>${o.passes.length}</b></td><td class="n">${o.mv}</td><td class="n">${o.apMax?fc(o.apMax):''}</td>${(()=>{ const e=wres.get(o.it); if(!WL) return '<td class="n dim" colspan="2">durunca hesaplanır</td>'; if(!e) return '<td class="n dim">—</td><td class="n dim">—</td>';
+      return `<td class="n" title="${at(e.minAt)}"><b>${fc(e.min)}</b><div class="dim" style="font-size:11px">${at(e.minAt)}</div></td><td class="n" title="${at(e.maxAt)}"><b>${fc(e.max)}</b><div class="dim" style="font-size:11px">${at(e.maxAt)}</div></td>`; })()}<td>${(()=>{ const r=smRef(o.it);
+      let t=smRefLbl(r.o); if(r.auto) t=`<span class="st wrn">${t}</span><div class="dim" style="font-size:11px">merkez kabul edilseydi finişe ${fc(r.pen0)} girerdi${r.pen!=null?`, bu kabulle ${fc(Math.max(0,r.pen))}`:''}</div>`;
+      else if(r.pen0!=null && (r.o[0]||r.o[1])) t+=`<div class="dim" style="font-size:11px">merkezde finişe ${fc(Math.max(0,r.pen0))} girer</div>`;
+      return t; })()}</td><td>${w.join(' ')||'<span class="dim">—</span>'}</td></tr>`; });
   h+='</tbody></table>';
   // paso listesi
   const nl=k=>{ const m=PV.moves[k].mv; return m.n||('satır '+m.line); };
@@ -2766,7 +2834,7 @@ const SM_EX = {
     const d=$('smInfo').querySelectorAll('details'); d.forEach(x=>{ if(x.querySelector(`[data-sml="${t.dataset.sml}"]`)) x.open=true; }); PV.view=null; pathDraw(); });
   $('smShow').onchange=()=>{ PV.view=null; pathDraw(); };
   $('smMode').onchange=()=>{ if(SM.g) SM.g.img=null; if(SM.g0) SM.g0.img=null; if(SM.v) SM.v.img=null; pathDraw(); };
-  $('smDir').onchange=$('smLen').onchange=()=>{ allItems().forEach(({it})=>{ delete it._smd; }); pathDraw(); };
+  $('smRef').onchange=$('smDir').onchange=$('smLen').onchange=()=>{ allItems().forEach(({it})=>{ delete it._smd; }); pathDraw(); };
   $('smEx').onclick=()=>{ if(!programs.some(p=>p.file==='talas_program.nc')) addProgram('talas_program.nc', SM_EX.prog);
     MD.cfg.ox=0; MD.cfg.oy=0; MD.cfg.zDir='R'; MD.cfg.xDir='U'; MD.cfg.unit='auto'; mdSave();
     smLoad('ham','ornek_kaba.dxf', SM_EX.ham); smLoad('fin','ornek_finis.dxf', SM_EX.fin);
