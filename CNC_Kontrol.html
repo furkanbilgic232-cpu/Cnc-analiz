@@ -1734,7 +1734,7 @@ function pathFit(){
   let z0=Infinity,z1=-Infinity,r0=Infinity,r1=-Infinity;
   const add=([z,r])=>{ if(z<z0)z0=z; if(z>z1)z1=z; if(r<r0)r0=r; if(r>r1)r1=r; };
   vis.forEach(({mv})=>opts(mv).forEach(add)); mv_.forEach(p=>mopts(p).forEach(add));
-  if(smOn()) smPolys(SM.ham).forEach(L=>L.forEach(q=>add(toHV(q[0],q[1]))));
+  if(smOn()) smSegs(SM.ham).forEach(L=>L.forEach(q=>add(toHV(q[0],q[1]))));
   const dz=Math.max(z1-z0,1e-3), dr=Math.max(r1-r0,1e-3), pad=50;
   let sc=Math.min((PV.w-2*pad)/dz, (PV.h-2*pad)/dr); if(!isFinite(sc)||sc<=0) sc=100;
   PV.view={ sc, ox: PV.w/2 - (z0+z1)/2*sc, oy: PV.h/2 + (r0+r1)/2*sc };
@@ -2473,53 +2473,70 @@ var SM = { ham:null, fin:null, ver:0, key:null, g:null, done:0 };
 const SMPAL = ['#3b82f6','#f59e0b','#10b981','#8b5cf6','#ef4444','#06b6d4','#ec4899','#84cc16','#f97316','#6366f1','#14b8a6','#a855f7'];
 function smUnit(d){ const c=MD.cfg.unit; if(c!=='auto') return c; return d.insunits===4?'mm':d.insunits===1?'inch':'same'; }
 function smScale(d){ const du=smUnit(d), pu=unit(); if(du==='same'||du===pu) return 1; return du==='mm'?25.4:1/25.4; }
-// DXF çizgilerini uç uca ekleyip kapalı konturlar yap
-function smChain(paths){
-  const segs=paths.map(p=>({pts:p.pts.slice(), closed:p.closed})), loops=[], open=[];
-  let ext=0; segs.forEach(s=>s.pts.forEach(q=>{ ext=Math.max(ext, Math.abs(q[0]), Math.abs(q[1])); }));
-  const tol=Math.max(1e-6, ext*1e-5), eq=(a,b)=>Math.abs(a[0]-b[0])<=tol && Math.abs(a[1]-b[1])<=tol;
-  segs.forEach(s=>{ if(s.closed || (s.pts.length>2 && eq(s.pts[0], s.pts[s.pts.length-1]))) loops.push(s.pts); else open.push(s.pts); });
-  let warn=0;
-  while(open.length){
-    let ch=open.shift(), grew=true;
-    while(grew && !eq(ch[0], ch[ch.length-1])){ grew=false;
-      for(let i=0;i<open.length;i++){ const o=open[i], e=ch[ch.length-1], b=ch[0];
-        if(eq(e,o[0])){ ch=ch.concat(o.slice(1)); }
-        else if(eq(e,o[o.length-1])){ ch=ch.concat(o.slice(0,-1).reverse()); }
-        else if(eq(b,o[o.length-1])){ ch=o.slice(0,-1).concat(ch); }
-        else if(eq(b,o[0])){ ch=o.slice(1).reverse().concat(ch); }
-        else continue;
-        open.splice(i,1); grew=true; break; } }
-    if(!eq(ch[0], ch[ch.length-1])) warn++;
-    loops.push(ch);
-  }
-  return { loops, warn };
+// DXF çizgileri (gizlenmemiş katmanlar) program uzayında çoklu çizgi olarak
+function smSegs(o){ if(!o) return []; const c=MD.cfg, xf=makeXf({ ox:+c.ox||0, oy:+c.oy||0, zDir:c.zDir, xDir:c.xDir, scale:smScale(o.d) });
+  if(!xf.ok) return [];
+  return o.d.paths.filter(p=>!o.hide.has(p.key)).map(p=>{ const L=p.pts.map(q=>xf.toP(q[0],q[1])); if(p.closed && L.length>2) L.push(L[0]); return L; }); }
+function smToP(o, pts){ const c=MD.cfg, xf=makeXf({ ox:+c.ox||0, oy:+c.oy||0, zDir:c.zDir, xDir:c.xDir, scale:smScale(o.d) }); return xf.ok ? pts.map(q=>xf.toP(q[0],q[1])) : []; }
+// açık uçlar: başka hiçbir çizgiye değmeyen çizgi uçları (DXF koordinatında)
+function smEnds(o){
+  const ps=o.d.paths.filter(p=>!o.hide.has(p.key) && p.pts.length>1);
+  let ext=0; ps.forEach(p=>p.pts.forEach(q=>{ ext=Math.max(ext, Math.abs(q[0]), Math.abs(q[1])); }));
+  const tol=Math.max(1e-6, ext*2e-5), t2=tol*tol, ends=[];
+  const dseg=(q,a,b)=>{ const dz=b[0]-a[0], dr=b[1]-a[1], l2=dz*dz+dr*dr; let t=l2?((q[0]-a[0])*dz+(q[1]-a[1])*dr)/l2:0; t=t<0?0:t>1?1:t; const ez=a[0]+t*dz-q[0], er=a[1]+t*dr-q[1]; return ez*ez+er*er; };
+  ps.forEach((p,pi)=>{ const P=p.pts, n=P.length; if(p.closed) return;
+    const e0=P[0], e1=P[n-1]; if(Math.abs(e0[0]-e1[0])<=tol && Math.abs(e0[1]-e1[1])<=tol) return;
+    [[e0,0],[e1,n-1]].forEach(([q,qi])=>{
+      const hit=ps.some((o2,j)=>{ const Q=o2.pts;
+        for(let k=0;k+1<Q.length;k++){ if(j===pi && (k===qi || k+1===qi)) continue; if(dseg(q,Q[k],Q[k+1])<=t2) return true; }
+        return false; });
+      if(!hit) ends.push(q); }); });
+  o.ends=ends;
 }
 function smLoad(kind, name, text){
   let d; try{ d=parseDxf(text); }catch(e){ alert('DXF okunamadı: '+e.message); return; }
   if(!d.paths.length){ alert('DXF içinde çizgi/yay bulunamadı.'); return; }
-  const c=smChain(d.paths.map(p=>({pts:p.pts, closed:p.closed})));
-  SM[kind]={ name, d, loops:c.loops, warn:c.warn };
+  SM[kind]={ name, d, hide:new Set() }; smEnds(SM[kind]);
   SM.ver++; smUi(); mdUi(); PV.view=null; pathDraw();
 }
-function smPolys(o){ if(!o) return []; const c=MD.cfg, xf=makeXf({ ox:+c.ox||0, oy:+c.oy||0, zDir:c.zDir, xDir:c.xDir, scale:smScale(o.d) });
-  return xf.ok ? o.loops.map(l=>l.map(q=>xf.toP(q[0],q[1]))) : []; }
 function smOn(){ return !!(window.SM&&SM.ham) && $('smShow').checked; }
 function smUi(){
   $('smClr').disabled=!SM.ham && !SM.fin;
-  const ln=o=>o?`<span class="file">${xesc(o.name)}</span> · ${o.loops.length} kontur${o.warn?` <span class="warn">(${o.warn} kontur açık – uçları birleştirilerek kapatıldı)</span>`:''}`:'<span class="dim">yok</span>';
-  $('smInfo').innerHTML = (SM.ham||SM.fin) ? `Kaba: ${ln(SM.ham)}<br>Finiş: ${ln(SM.fin)}` : 'Kaba (ham) ve finiş kesitini ayrı DXF olarak yükle. Konum, aşağıdaki <b>Model</b> bölümündeki yön / birim / sıfır ayarlarını kullanır.';
+  const lay=(kind,o)=>{ const ks=Object.keys(o.d.layers).sort(); if(ks.length<2) return '';
+    return `<details style="margin:2px 0 4px"><summary class="dim">Katmanlar (${ks.length-o.hide.size}/${ks.length} açık) – fikstür vb. şekilleri kapat</summary><div class="mlayers">`+
+      ks.map(k=>{ const [l,col]=k.split('|'); return `<label class="op"><input type="checkbox" data-sml="${kind}" data-k="${xesc(k)}"${o.hide.has(k)?'':' checked'}>${xesc(l)}${col?` <span class="dim">renk ${col}</span>`:''} <span class="dim" style="margin-left:auto">${o.d.layers[k]}</span></label>`; }).join('')+'</div></details>'; };
+  const ln=(kind,o)=>o?`<span class="file">${xesc(o.name)}</span> · ${o.d.paths.length-o.d.paths.filter(p=>o.hide.has(p.key)).length} çizgi`+
+    (o.ends.length?` <span class="warn">(${o.ends.length} açık uç – kırmızı nokta)</span>`:'')+
+    (SM.leak&&SM.leak[kind]?`<br><span class="bad">Kontur kapalı değil: boya içeri sızdı, ${kind==='ham'?'kaba':'finiş'} alanı bulunamadı. Kırmızı noktalardaki boşlukları kapat.</span>`:'')+lay(kind,o):'<span class="dim">yok</span>';
+  $('smInfo').innerHTML = (SM.ham||SM.fin) ? `Kaba: ${ln('ham',SM.ham)}<br>Finiş: ${ln('fin',SM.fin)}<div class="dim" style="font-size:11px;margin-top:3px">Alan dışarıdan boya dökülerek bulunur: iç çizgiler önemsizdir, ${unit()==='mm'?'0.13 mm':'0.005"'}'e kadar boşluklar kapalı sayılır.</div>` : 'Kaba (ham) ve finiş kesitini ayrı DXF olarak yükle. Konum, aşağıdaki <b>Model</b> bölümündeki yön / birim / sıfır ayarlarını kullanır.';
   $('smSet').style.display = SM.ham ? '' : 'none';
 }
-// çokgen doldurma (çift-tek kuralı), satır = r
-function smFill(G, loops, arr){
-  const {W,H,z0,r0,h}=G;
-  for(let j=0;j<H;j++){ const r=r0+(j+.5)*h, xs=[];
-    loops.forEach(L=>{ for(let k=0;k<L.length;k++){ const a=L[k], b=L[(k+1)%L.length];
-      if((a[1]<=r && b[1]>r) || (b[1]<=r && a[1]>r)) xs.push(a[0]+(r-a[1])*(b[0]-a[0])/(b[1]-a[1])); } });
-    xs.sort((a,b)=>a-b);
-    for(let k=0;k+1<xs.length;k+=2){ let i0=Math.ceil((xs[k]-z0)/h-.5), i1=Math.floor((xs[k+1]-z0)/h-.5);
-      i0=Math.max(0,i0); i1=Math.min(W-1,i1); for(let i=i0;i<=i1;i++) arr[j*W+i]^=1; } }
+// alan maskesi: çizgiler duvar, dışarıdan boya dökülür; boyanın ulaşmadığı yer = parça
+//  rT: bu mesafeye kadar boşluklar kapalı sayılır; seed(k): boyanın başladığı hücreler
+function smMask(G, polys, out, seed){
+  const {W,H,z0,r0,h,rT}=G, N=W*H, rt2=(0.72*h)**2, rT2=rT*rT, D=new Float32Array(N).fill(1e30);
+  polys.forEach(L=>{ for(let s=0;s+1<L.length;s++){ const a=L[s], b=L[s+1];
+    const i0=Math.max(0,Math.floor((Math.min(a[0],b[0])-rT-z0)/h)), i1=Math.min(W-1,Math.ceil((Math.max(a[0],b[0])+rT-z0)/h));
+    const j0=Math.max(0,Math.floor((Math.min(a[1],b[1])-rT-r0)/h)), j1=Math.min(H-1,Math.ceil((Math.max(a[1],b[1])+rT-r0)/h));
+    if(i0>i1 || j0>j1) continue;
+    const dz=b[0]-a[0], dr=b[1]-a[1], l2=dz*dz+dr*dr;
+    for(let j=j0;j<=j1;j++){ const r=r0+(j+.5)*h, row=j*W;
+      for(let i=i0;i<=i1;i++){ const z=z0+(i+.5)*h; let t=l2?((z-a[0])*dz+(r-a[1])*dr)/l2:0; t=t<0?0:t>1?1:t;
+        const ez=a[0]+t*dz-z, er=a[1]+t*dr-r, d=ez*ez+er*er; if(d<D[row+i]) D[row+i]=d; } } } });
+  const vis=new Uint8Array(N), q=new Int32Array(N); let qt=0;
+  for(let k=0;k<N;k++) if(D[k]>rT2 && seed(k)){ vis[k]=1; q[qt++]=k; }
+  const grow=(lim,from,to)=>{ let t=to; for(let x=from;x<to;x++){ const k=q[x], i=k%W;
+      if(i>0 && !vis[k-1] && D[k-1]>lim){ vis[k-1]=1; q[t++]=k-1; }
+      if(i<W-1 && !vis[k+1] && D[k+1]>lim){ vis[k+1]=1; q[t++]=k+1; }
+      if(k>=W && !vis[k-W] && D[k-W]>lim){ vis[k-W]=1; q[t++]=k-W; }
+      if(k<N-W && !vis[k+W] && D[k+W]>lim){ vis[k+W]=1; q[t++]=k+W; } } return t; };
+  // 1) kalın duvarlar arasından tüm dış bölge
+  let a=0; while(a<qt){ const t=grow(rT2,a,qt); a=qt; qt=t; }
+  // 2) çizgiye kadar sınırlı adım genişlet (boşluktan içeri en fazla rT sızar)
+  const steps=Math.ceil(rT/h)+1; a=0;
+  for(let s=0;s<steps && a<qt;s++){ const t=grow(rt2,a,qt); a=qt; qt=t; }
+  let n=0; for(let k=0;k<N;k++){ out[k]=vis[k]?0:1; n+=out[k]; }
+  return n;
 }
 function smKey(){ return [SM.ver, JSON.stringify(MD.cfg), unit(), [...PV.sel].join(','), $('pTipR').value, PV.moves.length, $('smDir').value, $('smLen').value].join('|'); }
 // insert kenarının yönü (z, r): otomatik = hava tarafı (G00 / giriş-çıkış noktaları kesimin üstündeyse +X, altındaysa −X)
@@ -2535,7 +2552,8 @@ function smBodyDir(it){
 function smLen(){ const v=parseFloat($('smLen').value); return v>0 ? v : (unit()==='mm' ? 12 : 0.5); }
 // reg: hesaplanacak bölge (verilmezse kaba parçanın tamamı), hw: istenen hücre boyu
 function smBuild(reg, hw){
-  const hp=smPolys(SM.ham), fp=smPolys(SM.fin);
+  const hp=smSegs(SM.ham), fp=smSegs(SM.fin), P=reg ? SM.g : null;
+  if(reg && !P) return null;
   let z0=Infinity,z1=-Infinity,r0=Infinity,r1=-Infinity;
   hp.forEach(L=>L.forEach(q=>{ z0=Math.min(z0,q[0]); z1=Math.max(z1,q[0]); r0=Math.min(r0,q[1]); r1=Math.max(r1,q[1]); }));
   if(!isFinite(z0)) return null;
@@ -2543,9 +2561,19 @@ function smBuild(reg, hw){
   if(reg){ z0=Math.max(z0,reg[0]); z1=Math.min(z1,reg[1]); r0=Math.max(r0,reg[2]); r1=Math.min(r1,reg[3]); if(!(z1>z0 && r1>r0)) return null; }
   let h=hw || span/1400;
   while(((z1-z0)/h+4)*((r1-r0)/h+4) > 3e6) h*=1.15;
-  z0-=2*h; r0-=2*h; const W=Math.ceil((z1-z0)/h)+3, H=Math.ceil((r1-r0)/h)+3, N=W*H;
-  const G={W,H,z0,r0,h, ham:new Uint8Array(N), fin:new Uint8Array(N), mat:null, who:new Int32Array(N), over:new Uint8Array(N), dist:null, core:null};
-  smFill(G, hp, G.ham); if(fp.length) smFill(G, fp, G.fin);
+  const rT = P ? P.rT : Math.max(1.5*h, (unit()==='mm'?0.13:0.005)/2), m=2*h+rT;
+  z0-=m; r0-=m; const W=Math.ceil((z1+m-z0)/h)+1, H=Math.ceil((r1+m-r0)/h)+1, N=W*H;
+  const G={W,H,z0,r0,h,rT, ham:new Uint8Array(N), fin:new Uint8Array(N), mat:null, who:new Int32Array(N), over:new Uint8Array(N), dist:null, core:null};
+  // boyanın başlangıcı: genel ızgarada kenarlar, görünüm ızgarasında genel ızgaranın parçadan uzak dış hücreleri
+  const seedOf=far=>{ if(!P) return k=>{ const i=k%W, j=(k/W)|0; return i===0||j===0||i===W-1||j===H-1; };
+    return k=>{ const i=k%W, j=(k/W)|0, gi=Math.floor((z0+(i+.5)*h-P.z0)/P.h), gj=Math.floor((r0+(j+.5)*h-P.r0)/P.h);
+      return gi<0||gj<0||gi>=P.W||gj>=P.H ? true : !!far[gj*P.W+gi]; }; };
+  const nh=smMask(G, hp, G.ham, seedOf(P&&P.farH)), nf=fp.length ? smMask(G, fp, G.fin, seedOf(P&&P.farF)) : 0;
+  if(!P){
+    const lk={ ham:!nh, fin:fp.length>0 && !nf }; if(JSON.stringify(lk)!==JSON.stringify(SM.leak||{})){ SM.leak=lk; smUi(); }
+    const far=arr=>{ const D=smDT(G, k=>arr[k]), f=new Uint8Array(N); for(let k=0;k<N;k++) f[k]=D[k]>=2.5?1:0; return f; };
+    G.farH=far(G.ham); if(fp.length) G.farF=far(G.fin);
+  }
   // finiş içi tolerans: sınırdan en az max(2 hücre, 0.0005") içerideki hücreler fazla kesme sayılır
   G.core=new Uint8Array(N);
   const tolW=Math.max(2*h, unit()==='mm'?0.0127:0.0005);
@@ -2650,9 +2678,12 @@ function smDraw(ctx){
     ctx.setTransform(dpr*(Pz[0]-P0[0]), dpr*(Pz[1]-P0[1]), dpr*(Pr[0]-P0[0]), dpr*(Pr[1]-P0[1]), dpr*P0[0], dpr*P0[1]);
     ctx.drawImage(X.img, 0, 0); ctx.restore(); };
   const V=smViewGrid(G); put(V || G);   // ince ızgara görünen bölgenin tamamını kapsar
-  // finiş konturu
-  const fp=smPolys(SM.fin); if(fp.length){ ctx.save(); ctx.strokeStyle='#1c2430'; ctx.lineWidth=1.2; ctx.beginPath();
-    fp.forEach(L=>{ L.forEach((q,i)=>{ const p=S(q[0],q[1]); i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]); }); ctx.closePath(); }); ctx.stroke(); ctx.restore(); }
+  // finiş konturu (çizgiler olduğu gibi, kendiliğinden kapatılmaz)
+  const fp=smSegs(SM.fin); if(fp.length){ ctx.save(); ctx.strokeStyle='#1c2430'; ctx.lineWidth=1.2; ctx.beginPath();
+    fp.forEach(L=>{ L.forEach((q,i)=>{ const p=S(q[0],q[1]); i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]); }); }); ctx.stroke(); ctx.restore(); }
+  // açık uçlar
+  ['ham','fin'].forEach(k=>{ const o=SM[k]; if(!o || !o.ends.length) return; ctx.save(); ctx.strokeStyle='#dc2626'; ctx.fillStyle='rgba(220,38,38,.25)'; ctx.lineWidth=2;
+    smToP(o, o.ends).forEach(q=>{ const p=S(q[0],q[1]); ctx.beginPath(); ctx.arc(p[0],p[1],6,0,2*Math.PI); ctx.fill(); ctx.stroke(); }); ctx.restore(); });
   smSummary(G);
 }
 function smAt(z,r){ if(!smOn() || !SM.g) return '';
@@ -2707,7 +2738,10 @@ const SM_EX = {
   const ld=(kind)=>e=>{ const f=e.target.files[0]; if(f){ f.text().then(t=>smLoad(kind, f.name, t)); } e.target.value=''; };
   $('smHamBtn').onclick=()=>$('smHamFi').click(); $('smFinBtn').onclick=()=>$('smFinFi').click();
   $('smHamFi').onchange=ld('ham'); $('smFinFi').onchange=ld('fin');
-  $('smClr').onclick=()=>{ SM.ham=null; SM.fin=null; SM.g=null; SM.v=null; SM.key=null; SM.ver++; smUi(); mdUi(); PV.view=null; pathDraw(); };
+  $('smClr').onclick=()=>{ SM.ham=null; SM.fin=null; SM.leak=null; SM.g=null; SM.v=null; SM.key=null; SM.ver++; smUi(); mdUi(); PV.view=null; pathDraw(); };
+  $('smInfo').addEventListener('change', e=>{ const t=e.target; if(!t.dataset || !t.dataset.sml) return; const o=SM[t.dataset.sml]; if(!o) return;
+    if(t.checked) o.hide.delete(t.dataset.k); else o.hide.add(t.dataset.k); smEnds(o); SM.ver++; smUi();
+    const d=$('smInfo').querySelectorAll('details'); d.forEach(x=>{ if(x.querySelector(`[data-sml="${t.dataset.sml}"]`)) x.open=true; }); PV.view=null; pathDraw(); });
   $('smShow').onchange=()=>{ PV.view=null; pathDraw(); };
   $('smMode').onchange=()=>{ if(SM.g) SM.g.img=null; if(SM.v) SM.v.img=null; pathDraw(); };
   $('smDir').onchange=$('smLen').onchange=()=>{ allItems().forEach(({it})=>{ delete it._smd; }); pathDraw(); };
