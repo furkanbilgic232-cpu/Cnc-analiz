@@ -358,6 +358,7 @@
           <label class="op" style="flex-direction:column;gap:3px">Insert kenarı yönü (uçtan gövdeye)
             <select id="smDir"><option value="auto">Otomatik (her harekette yüzeyden dışarı)</option><option value="item">Item'a göre sabit (dış çap +X / iç çap −X)</option><option value="+X">+X (dış çap)</option><option value="-X">−X (iç çap)</option><option value="+Z">+Z</option><option value="-Z">−Z</option><option value="0">Yok – yalnız uç radyusu</option></select></label>
           <div class="mgrid"><span>Kenar boyu</span><input id="smLen" type="number" step="any" min="0" placeholder="otomatik"></div>
+          <div class="mgrid" title="Finiş içine bundan az giren kesim kırmızı gösterilmez (CAM yol toleransı, DXF eğri bölme hatası)"><span>Fazla kesme toleransı</span><input id="smTol" type="number" step="any" min="0" placeholder="otomatik"></div>
           <label class="op" style="flex-direction:column;gap:3px">Programlanan nokta (X / Z referansı)
             <select id="smRef" style="max-width:100%"><option value="auto">Otomatik (DXF'e göre)</option><option value="c">X, Z: merkez</option><option value="z">Z: uç · X: merkez</option><option value="x">X: uç · Z: merkez</option><option value="v">X, Z: uç (hayali)</option></select></label>
         </div>
@@ -2006,7 +2007,7 @@ function parseDxf(text) {
         });
         const deg = num(r, 71, 3), knots = r.g.filter(function (g) { return g[0] === 40; }).map(function (g) { return +g[1]; });
         let pts = fit.length >= 2 ? fit : ctl;
-        if (ctl.length > deg && knots.length === ctl.length + deg + 1) pts = bspline(ctl, deg, knots, Math.max(50, ctl.length * 20));
+        if (ctl.length > deg && knots.length === ctl.length + deg + 1) pts = bspline(ctl, deg, knots, Math.min(20000, Math.max(200, ctl.length * 60)));
         emit(layer, pts, (num(r, 70) & 1) === 1, t, M);
       } else if (t === 'INSERT' && depth < 8) {
         const b = blocks[val(r, 2)];
@@ -2540,7 +2541,7 @@ function smMask(G, polys, out, seed){
   let n=0; for(let k=0;k<N;k++){ out[k]=vis[k]?0:1; n+=out[k]; }
   return n;
 }
-function smKey(){ return [SM.ver, JSON.stringify(MD.cfg), unit(), [...PV.sel].join(','), $('pTipR').value, PV.moves.length, $('smDir').value, $('smLen').value, $('smRef').value].join('|'); }
+function smKey(){ return [SM.ver, JSON.stringify(MD.cfg), unit(), [...PV.sel].join(','), $('pTipR').value, PV.moves.length, $('smDir').value, $('smLen').value, $('smRef').value, $('smTol').value].join('|'); }
 // insert kenarının yönü (z, r): otomatik = hava tarafı (G00 / giriş-çıkış noktaları kesimin üstündeyse +X, altındaysa −X)
 function smBodyDir(it){
   let v=$('smDir').value; if(v==='item') v='auto';
@@ -2572,7 +2573,7 @@ function smRef(it){
     const D=smBodyDir(it), xs=D && D[1]<0 ? -1 : 1;    // dış çapta uç merkezin −X tarafında → merkez = uç + R
     const def={ z:[R,0], x:[0,xs*R], v:[R,xs*R] }[mode];
     if(SM.fin && SM.g && SM.g.dist){
-      const tolP=Math.max(2*SM.g.h, unit()==='mm'?0.0127:0.0005), E=C.map(o=>smRefEval(it,o,R)), c0=smRefEval(it,[0,0],R);
+      const tolP=Math.max(2*SM.g.h, smTolV()), E=C.map(o=>smRefEval(it,o,R)), c0=smRefEval(it,[0,0],R);
       const ok=E.filter(e=>e.pen<=tolP), best = ok.length ? ok.reduce((x,y)=>y.con>x.con?y:x) : E.reduce((x,y)=>y.pen<x.pen?y:x);
       if(mode==='auto'){ if(c0.pen>tolP && best.pen < c0.pen-0.5*R) res={o:best.o, auto:true}; }
       else res={o:best.o};
@@ -2608,6 +2609,7 @@ function smSegDir(mv, it, a, b, R, Lb){
   if(best && Math.abs(best.s1-best.s2)>2*hh) return best.s1>best.s2 ? [n,f1] : [m,f2];
   return [Dit, free(Dit)];
 }
+function smTolV(){ const v=parseFloat($('smTol').value); return v>=0 ? v : (unit()==='mm' ? 0.025 : 0.001); }
 function smLen(){ const v=parseFloat($('smLen').value); return v>0 ? v : (unit()==='mm' ? 12 : 0.5); }
 function smCellOf(X, z, r){ const i=Math.floor((z-X.z0)/X.h), j=Math.floor((r-X.r0)/X.h); return (i<0||j<0||i>=X.W||j>=X.H) ? -1 : j*X.W+i; }
 // (z, r) noktası parçadan uzak dış bölgede mi (üst ızgaralara sorarak)
@@ -2648,7 +2650,7 @@ function smBuild(reg, hw, P){
   }
   // finiş içi tolerans: sınırdan en az max(2 hücre, 0.0005") içerideki hücreler fazla kesme sayılır
   G.core=new Uint8Array(N);
-  const tolW=Math.max(2*h, unit()==='mm'?0.0127:0.0005);
+  const tolW=Math.max(2*h, smTolV());
   if(fp.length){ const Din=smDT(G, k=>!G.fin[k]); G.din=Din; for(let k=0;k<N;k++) G.core[k] = G.fin[k] && Din[k]*h>=tolW ? 1 : 0; }
   // finişe uzaklık (kalan pay)
   if(fp.length) G.dist=smDT(G, k=>G.fin[k]);
@@ -2847,7 +2849,7 @@ function smSummary(G){
   pl+='</tbody></table>';
   const done=SM.done>=PV.moves.length;
   el.innerHTML=`<div class="kpis" style="margin:8px 0">${kpiBox('Kalan malzeme', ar(rem)+' '+u+'²')}${SM.fin?kpiBox(done?'Finiş dışında kalan':'Finiş dışında (şu an)', ar(remOut)+' '+u+'²', done&&remOut*a2>1e-6?'wrnk':'')+kpiBox('En kalın kalan pay', payMax?fc(payMax):'—'):''}${kpiBox('Izgara hücresi', fc(G.h))}</div>`+(by.size?h+(np?`<details style="margin-top:6px"${SM.passOpen?' open':''} ontoggle="SM.passOpen=this.open"><summary style="cursor:pointer;font-size:13px"><b>Paso listesi</b> (${np} paso)</summary><div class="scroll" style="max-height:360px">${pl}</div></details>`:''):'<span class="empty">Henüz kesim yok – oynat ya da kaydırıcıyı ilerlet.</span>')
-    + `<div class="note">Renk: <b>Item'a göre</b> = silen item'ın rengi · <b>Kesme derinliği</b> = hareketin ap'si (mavi sığ → kırmızı derin, en büyük ${fc(smApMax(G)||null)}). <b>Paso</b> = iki G00 arasındaki, malzemeye değen ilerleme hareketleri; paso ap'si = o pasoda en çok malzeme kaldıran hareketin hareket yönüne dik kestiği kalınlık, <b>en kalın talaş</b> = pasodaki kısa hareketlerden (pah, köşe, dalma) daha kalın olan varsa o değer · <b>Kalan pay</b> = kalan malzemenin finiş profiline uzaklığı. Gri = parça (finiş), sarı = kalan talaş, kırmızı = finiş içine giren kesim ya da G00 ile malzemeye giriş. Takım = insert radyusu kadar daire + uçtan seçilen yönde uzanan kesici kenar kabul edilir (otomatikte her harekette yüzeye dik, boş tarafa; havadaki hareketlerde dış çap +X / iç çap −X). Kenar finişe değmeyecek boya kısaltılır, yani finiş içine giren kesim yalnız uç radyusundan (programlanan yoldan) gelir; holder ve kanal insertinin genişliği dikkate alınmaz; finiş içine 0.0005"ten az giren kesimler ızgara hatası sayılır.</div>`;
+    + `<div class="note">Renk: <b>Item'a göre</b> = silen item'ın rengi · <b>Kesme derinliği</b> = hareketin ap'si (mavi sığ → kırmızı derin, en büyük ${fc(smApMax(G)||null)}). <b>Paso</b> = iki G00 arasındaki, malzemeye değen ilerleme hareketleri; paso ap'si = o pasoda en çok malzeme kaldıran hareketin hareket yönüne dik kestiği kalınlık, <b>en kalın talaş</b> = pasodaki kısa hareketlerden (pah, köşe, dalma) daha kalın olan varsa o değer · <b>Kalan pay</b> = kalan malzemenin finiş profiline uzaklığı. Gri = parça (finiş), sarı = kalan talaş, kırmızı = finiş içine giren kesim ya da G00 ile malzemeye giriş. Takım = insert radyusu kadar daire + uçtan seçilen yönde uzanan kesici kenar kabul edilir (otomatikte her harekette yüzeye dik, boş tarafa; havadaki hareketlerde dış çap +X / iç çap −X). Kenar finişe değmeyecek boya kısaltılır, yani finiş içine giren kesim yalnız uç radyusundan (programlanan yoldan) gelir; holder ve kanal insertinin genişliği dikkate alınmaz; finiş içine “Fazla kesme toleransı”ndan (otomatik 0.001" / 0.025 mm) ya da 2 hücreden az giren kesimler tolerans / ızgara hatası sayılır.</div>`;
 }
 const SM_EX = {
   prog: "%\nO2000 (TALAS SIMULASYON ORNEGI)\n(ITEM 1 KABA DIS CAP)\n(MSG,*** RAD .031 CARBIDE ***)\nN100 T0101\nN102 G96 S600 M03\nN104 G00 X15.862 Z2.1\nN106 G95 G01 Z-.05 F.012\nN108 G01 X16.1\nN110 G00 Z2.1\nN112 X15.662\nN114 G01 Z-.05 F.012\nN116 G01 X15.9\nN118 G00 Z2.1\nN120 X15.592\nN122 G01 Z-.05 F.010\nN124 G01 X15.8\nN126 G00 Z2.1\nN128 X15.462\nN130 G01 Z1.13 F.012\nN132 G01 X15.7\nN134 G00 Z2.1\nN136 X15.292\nN138 G01 Z1.21 F.012\nN140 G01 X15.5\nN142 G00 Z2.1\nN144 G28 U0 W0\n(ITEM 2 FINIS DIS CAP)\n(MSG,*** RAD .031 CARBIDE ***)\nN200 T0202\nN202 G96 S800 M03\nN204 G00 X15.262 Z2.1\nN206 G95 G01 Z1.2128 F.006\nN208 G01 X15.5438 Z1.0719\nN210 G03 X15.562 Z1.05 R.031\nN212 G01 Z-.05\nN214 G01 X15.7 F.01\nN216 G00 Z2.1\nN218 G28 U0 W0\nM30\n%\n",
@@ -2864,7 +2866,7 @@ const SM_EX = {
     const d=$('smInfo').querySelectorAll('details'); d.forEach(x=>{ if(x.querySelector(`[data-sml="${t.dataset.sml}"]`)) x.open=true; }); PV.view=null; pathDraw(); });
   $('smShow').onchange=()=>{ PV.view=null; pathDraw(); };
   $('smMode').onchange=()=>{ if(SM.g) SM.g.img=null; if(SM.g0) SM.g0.img=null; if(SM.v) SM.v.img=null; pathDraw(); };
-  $('smRef').onchange=$('smDir').onchange=$('smLen').onchange=()=>{ allItems().forEach(({it})=>{ delete it._smd; }); pathDraw(); };
+  $('smTol').onchange=$('smRef').onchange=$('smDir').onchange=$('smLen').onchange=()=>{ allItems().forEach(({it})=>{ delete it._smd; }); pathDraw(); };
   $('smEx').onclick=()=>{ if(!programs.some(p=>p.file==='talas_program.nc')) addProgram('talas_program.nc', SM_EX.prog);
     MD.cfg.ox=0; MD.cfg.oy=0; MD.cfg.zDir='R'; MD.cfg.xDir='U'; MD.cfg.unit='auto'; mdSave();
     smLoad('ham','ornek_kaba.dxf', SM_EX.ham); smLoad('fin','ornek_finis.dxf', SM_EX.fin);
