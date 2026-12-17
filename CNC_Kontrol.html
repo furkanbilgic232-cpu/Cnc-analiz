@@ -180,11 +180,11 @@
 <body>
 <header>
   <h1>CNC Kontrol</h1>
-  <div class="sub">Torna programını bir kez yükle, dört sekmede kontrol et: <b>Shimset kontrolü</b> (ADJUST … OFFSET W/ … REF mesajları), <b>Kesim süreleri ve takımlar</b> (SFM ve ilerleme değiştirilebilir, süreler yeniden hesaplanır) ve <b>Referanslar / After cut</b> (item sonlarındaki REF ve AFTER CUT mesajları, kesilen min/max Z ve X Ø) ve <b>2D takım yolu</b> (holder'dan bağımsız uç yolu; kesim, engage, retract ve hızlı hareketler ayrı renkte). Tamamen çevrimdışı çalışır, dosya bilgisayardan çıkmaz.</div>
+  <div class="sub">Torna programını bir kez yükle, beş sekmede kontrol et: <b>Shimset kontrolü</b> (ADJUST … OFFSET W/ … REF mesajları), <b>Kesim süreleri ve takımlar</b> (SFM ve ilerleme değiştirilebilir, süreler yeniden hesaplanır) ve <b>Referanslar / After cut</b> (item sonlarındaki REF ve AFTER CUT mesajları, kesilen min/max Z ve X Ø) <b>2D takım yolu</b> (holder'dan bağımsız uç yolu; kesim, engage, retract ve hızlı hareketler ayrı renkte) ve <b>Word talimatı</b> (talimat .docx dosyasındaki TOOL / OFFSET / insert R ve çizimdeki A/C değerleri programla karşılaştırılır). Tamamen çevrimdışı çalışır, dosya bilgisayardan çıkmaz.</div>
 </header>
 <main>
   <div class="card">
-    <div id="drop"><b>CNC programlarını buraya sürükle</b> ya da tıklayıp seç (.nc, .txt, .mpf, uzantısız… birden çok dosya olur · 2D model için .dxf)</div>
+    <div id="drop"><b>CNC programlarını buraya sürükle</b> ya da tıklayıp seç (.nc, .txt, .mpf, uzantısız… birden çok dosya olur · 2D model için .dxf · talimat için Word .docx)</div>
     <input type="file" id="fi" multiple style="display:none">
     <textarea id="ta" placeholder="…veya program metnini buraya yapıştır" style="height:70px"></textarea>
     <div class="row">
@@ -200,6 +200,7 @@
     <button data-tab="ana">Kesim süreleri &amp; takımlar <span class="cnt" id="cntAna">–</span></button>
     <button data-tab="ref">Referanslar &amp; After cut <span class="cnt" id="cntRef">–</span></button>
     <button data-tab="path">2D takım yolu <span class="cnt" id="cntPath">–</span></button>
+    <button data-tab="word">Word talimatı <span class="cnt" id="cntWord">–</span></button>
   </nav>
 
   <!-- ================= SEKME 1: SHIMSET ================= -->
@@ -400,6 +401,27 @@
       G94 (dk başı) ya da iş mili dururken yapılan ilerleme hareketleri, zincirdeki bir sonraki kesimin başlangıcına yaklaşıyorsa <b style="color:var(--p-eng)">engage</b>, uzaklaşıyorsa veya sonrasında kesim yoksa <b style="color:var(--p-ret)">retract</b> sayılır.
       “Zincirin ilk / son ilerlemesi” seçeneği açıkken (3+ hareketli zincirde) G00'dan sonraki ilk ilerleme engage, G00'dan önceki son ilerleme retract kabul edilir.</p>
     </div>
+  </div>
+  </section>
+  <!-- ================= SEKME 5: WORD TALİMATI ================= -->
+  <section class="pane" id="p-word">
+  <div class="card">
+    <h2>Word talimatı (.docx) <span class="hint">dosya bilgisayardan çıkmaz · tarayıcıda okunur</span></h2>
+    <div class="row" style="margin-bottom:8px"><button id="wBtn">Word dosyası seç</button><button id="wClr" class="ghost" disabled>Temizle</button>
+      <input type="file" id="wFi" accept=".docx" multiple style="display:none">
+      <label style="margin-left:12px;font-size:13px;color:var(--mute)">Tolerans <input id="wTol" type="number" step="any" min="0" value="0.0005" class="ed"></label>
+      <span id="wSt" class="dim"></span></div>
+    <div class="note" style="margin:0 0 10px">.docx dosyasını buraya ya da üstteki program alanına sürükleyebilirsin. Her sayfadaki <code>ITEM …</code> başlığından sonraki yazılar ve AutoCAD'den yapıştırılan çizimin içindeki yazılar (EMF/WMF) okunur; <code>A/C</code> değerleri, TOOL, OFFSET ve insert radyusu programdaki aynı item ile karşılaştırılır.</div>
+    <div id="wKpi"></div>
+    <div class="scroll" id="tWord"><span class="empty">Henüz Word dosyası yüklenmedi.</span></div>
+  </div>
+  <div class="card">
+    <h2>A/C değerleri <span class="hint">Word'deki her A/C değeri, programdaki item'ın mesaj değerleri (AFTER CUT, GAGE CUT, FINISH CUT, REF) ve kesilen min/max X Ø / Z ile karşılaştırılır; en yakın değer gösterilir</span></h2>
+    <div class="scroll" id="tWordAc"><span class="empty">—</span></div>
+  </div>
+  <div class="card">
+    <h2>Okunan tüm yazılar <span class="hint">değer okunamadıysa buradan bak: çizim yazıları metin olarak geliyor mu?</span></h2>
+    <div class="scroll" id="tWordRaw"><span class="empty">—</span></div>
   </div>
   </section>
 </main>
@@ -1113,7 +1135,7 @@ function render(){
   const has=programs.length>0;
   $('bXls').disabled = !has;
   $('st').innerHTML = has ? `${programs.length} program: ` + programs.map(p=>`<span class="file">${xesc(p.prog)}</span>`).join(', ') : '';
-  renderShim(); renderAna(); renderRef(); renderPath();
+  renderShim(); renderAna(); renderRef(); renderPath(); renderWord();
 }
 function renderAna(){
   const u=unit(), has=programs.length>0;
@@ -1381,8 +1403,8 @@ function anaSheets(){
   ];
 }
 function exportXlsx(){
-  const sh=shimSheets(), an=anaSheets(), rf=refSheets(), pt=pathSheets();
-  const blob=buildXlsx([...sh, ...an, ...rf, ...pt]);
+  const sh=shimSheets(), an=anaSheets(), rf=refSheets(), pt=pathSheets(), wd=wordSheets();
+  const blob=buildXlsx([...sh, ...an, ...rf, ...pt, ...wd]);
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download = (programs.length===1 ? programs[0].prog.replace(/[^\w.-]+/g,'_') : 'CNC') + '_kontrol.xlsx';
   document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},500);
@@ -2122,8 +2144,246 @@ function mdDraw(ctx, SX, SY){
   mdUi();
 })();
 
+// ======================================================================
+//  Sekme 5: Word talimatı (.docx) – item bilgileri ve çizimdeki A/C değerleri
+// ======================================================================
+const WD = { docs: [] };   // {name, header, segs:[{item, texts:[], draw:[{img, texts:[]}], ...}], warn}
+
+// ---- ZIP okuyucu (deflate: DecompressionStream) ----
+async function unzip(buf){
+  const dv=new DataView(buf), u8=new Uint8Array(buf);
+  let e=-1; for(let i=buf.byteLength-22; i>=Math.max(0, buf.byteLength-65557); i--) if(dv.getUint32(i,true)===0x06054b50){ e=i; break; }
+  if(e<0) throw new Error('ZIP değil (bozuk ya da eski .doc biçimi)');
+  const n=dv.getUint16(e+10,true); let p=dv.getUint32(e+16,true); const files={};
+  for(let k=0;k<n;k++){
+    if(dv.getUint32(p,true)!==0x02014b50) break;
+    const meth=dv.getUint16(p+10,true), csz=dv.getUint32(p+20,true), nl=dv.getUint16(p+28,true), xl=dv.getUint16(p+30,true), cl=dv.getUint16(p+32,true), lo=dv.getUint32(p+42,true);
+    const name=new TextDecoder().decode(u8.subarray(p+46, p+46+nl));
+    files[name]={meth, csz, lo}; p+=46+nl+xl+cl;
+  }
+  const get=async(name)=>{ const f=files[name]; if(!f) return null;
+    const lnl=dv.getUint16(f.lo+26,true), lxl=dv.getUint16(f.lo+28,true), st=f.lo+30+lnl+lxl, data=u8.slice(st, st+f.csz);
+    if(f.meth===0) return data.buffer;
+    if(f.meth!==8) throw new Error('Desteklenmeyen sıkıştırma: '+f.meth);
+    const ds=new DecompressionStream('deflate-raw'); return await new Response(new Blob([data]).stream().pipeThrough(ds)).arrayBuffer(); };
+  return { names:Object.keys(files), get };
+}
+
+// ---- EMF / WMF içindeki yazılar ----
+function metaTexts(buf){
+  const dv=new DataView(buf), out=[];
+  if(buf.byteLength<8) return out;
+  if(dv.getUint32(0,true)===1 && buf.byteLength>=44 && dv.getUint32(40,true)===0x464D4520){   // EMF
+    let p=0, fonts={}, h=0;
+    const u16=(o,n)=>{ let s=''; for(let i=0;i<n && o+2*i+1<buf.byteLength;i++) s+=String.fromCharCode(dv.getUint16(o+2*i,true)); return s; };
+    const a8=(o,n)=>{ let s=''; for(let i=0;i<n && o+i<buf.byteLength;i++) s+=CP1252(dv.getUint8(o+i)); return s; };
+    while(p+8<=buf.byteLength){
+      const type=dv.getUint32(p,true), size=dv.getUint32(p+4,true); if(size<8 || p+size>buf.byteLength) break;
+      if(type===82 && size>=16){ fonts[dv.getUint32(p+8,true)]=Math.abs(dv.getInt32(p+12,true)); }
+      else if(type===37){ const ih=dv.getUint32(p+8,true); if(fonts[ih]!=null) h=fonts[ih]; }
+      else if((type===84 || type===83) && size>=76){
+        const x=dv.getInt32(p+36,true), y=dv.getInt32(p+40,true), nc=dv.getUint32(p+44,true), os=dv.getUint32(p+48,true), odx=dv.getUint32(p+72,true);
+        if(nc>0 && nc<4096 && os<size){
+          const s = type===84 ? u16(p+os, nc) : a8(p+os, nc);
+          let w=0; if(odx && odx+4*nc<=size) for(let i=0;i<nc;i++) w+=dv.getInt32(p+odx+4*i,true);
+          out.push({s, x, y, w, h});
+        }
+      } else if(type===108 && size>=36){   // EMR_SMALLTEXTOUT
+        const x=dv.getInt32(p+8,true), y=dv.getInt32(p+12,true), nc=dv.getUint32(p+16,true), opt=dv.getUint32(p+20,true), off=(opt&0x100)?36:52;
+        if(nc>0 && nc<4096) out.push({s:(opt&0x200)?a8(p+off,nc):u16(p+off,nc), x, y, w:0, h});
+      }
+      if(type===14) break; p+=size;
+    }
+    return mergeTexts(out);
+  }
+  // WMF (isteğe bağlı placeable başlık)
+  let p = dv.getUint32(0,true)===0x9AC6CDD7 ? 22 : 0;
+  if(p+18>buf.byteLength) return out;
+  const hs=dv.getUint16(p+2,true); p+=hs*2;
+  let h=0, fonts=[], slots=[];
+  const a8=(o,n)=>{ let s=''; for(let i=0;i<n && o+i<buf.byteLength;i++) s+=CP1252(dv.getUint8(o+i)); return s; };
+  while(p+6<=buf.byteLength){
+    const size=dv.getUint32(p,true)*2, fn=dv.getUint16(p+4,true); if(size<6 || p+size>buf.byteLength) break;
+    if(fn===0x02FB){ const fh=Math.abs(dv.getInt16(p+6,true)); let k=slots.indexOf(undefined); if(k<0) k=slots.length; slots[k]={font:fh}; }
+    else if(fn===0x012D){ const o=slots[dv.getUint16(p+6,true)]; if(o && o.font!=null) h=o.font; }
+    else if(fn===0x01F0){ slots[dv.getUint16(p+6,true)]=undefined; }
+    else if([0x01FA,0x02FA,0x00F7,0x01F9,0x06FF,0x0142,0x01F7,0x06F8,0x01FC].includes(fn)){ let k=slots.indexOf(undefined); if(k<0) k=slots.length; slots[k]={}; }
+    else if(fn===0x0A32){ const y=dv.getInt16(p+6,true), x=dv.getInt16(p+8,true), nc=dv.getInt16(p+10,true), opt=dv.getUint16(p+12,true), so=p+14+((opt&6)?8:0);
+      if(nc>0) out.push({s:a8(so,nc), x, y, w:0, h}); }
+    else if(fn===0x0521){ const nc=dv.getInt16(p+6,true), so=p+8, pad=nc+(nc&1), y=dv.getInt16(so+pad,true), x=dv.getInt16(so+pad+2,true);
+      if(nc>0) out.push({s:a8(so,nc), x, y, w:0, h}); }
+    if(fn===0) break; p+=size;
+  }
+  return mergeTexts(out);
+}
+function CP1252(b){ const m={0x80:'€',0x96:'–',0x97:'—',0x91:'‘',0x92:'’',0x93:'“',0x94:'”'}; return m[b]||String.fromCharCode(b); }
+// aynı satırdaki (aynı taban çizgisi, bitişik) parçaları birleştir: tek tek harf yazan programlar için
+function mergeTexts(a){
+  const out=[];
+  a.forEach(t=>{ const L=out[out.length-1];
+    if(L){ const cw = L.w && L.n ? L.w/L.n : (L.h||t.h||0)*0.6, tol=Math.max(cw*2.5, 1);
+      const ex = L.w ? L.x+L.w : null;
+      if(Math.abs(t.y-L.y) <= Math.max((L.h||t.h||0)*0.3, 1) && ex!=null && t.x>=L.x && t.x-ex <= tol){
+        L.s += (t.x-ex > cw*0.6 ? ' ' : '') + t.s; L.w = t.w ? (t.x+t.w-L.x) : 0; L.n += t.s.length; return; } }
+    out.push({s:t.s, x:t.x, y:t.y, w:t.w, h:t.h, n:t.s.length}); });
+  return out.map(t=>t.s.replace(/\s+/g,' ').trim()).filter(s=>s);
+}
+
+// ---- DOCX: belge sırasıyla paragraflar ve çizimler ----
+async function readDocx(name, buf){
+  const z=await unzip(buf), dec=new TextDecoder();
+  const xml=async n=>{ const b=await z.get(n); return b ? new DOMParser().parseFromString(dec.decode(b), 'application/xml') : null; };
+  const doc=await xml('word/document.xml'); if(!doc) throw new Error('word/document.xml yok');
+  const rels={}, rd=await xml('word/_rels/document.xml.rels');
+  if(rd) [...rd.getElementsByTagName('Relationship')].forEach(r=>rels[r.getAttribute('Id')]=r.getAttribute('Target'));
+  const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  // başlık / altbilgi metni (Part No, Op No …)
+  let header=[];
+  for(const n of z.names.filter(n=>/^word\/(header|footer)\d*\.xml$/.test(n))){ const d=await xml(n); if(d) [...d.getElementsByTagNameNS(W,'p')].forEach(p=>{ const t=paraText(p,W); if(t) header.push(t); }); }
+  header=[...new Set(header)];
+  const imgCache={};
+  const imgTexts=async(rid)=>{ const tg=rels[rid]; if(!tg) return null; const path=tg.startsWith('/') ? tg.slice(1) : 'word/'+tg.replace(/^\.\//,'');
+    if(imgCache[path]) return imgCache[path];
+    const b=await z.get(path); const ext=(path.split('.').pop()||'').toLowerCase();
+    let texts=[]; if(b && /^(emf|wmf)$/.test(ext)) { try{ texts=metaTexts(b); }catch(e){} }
+    return imgCache[path]={ img:path.replace(/^word\//,''), ext, texts }; };
+  // akış: her paragraf (iç içe metin kutuları dahil, mc:Fallback kopyaları hariç)
+  const flow=[];
+  for(const p of [...doc.getElementsByTagNameNS(W,'p')]){
+    if(inFallback(p)) continue;
+    const t=paraText(p,W); if(t) flow.push({t});
+    const ids=[];
+    p.querySelectorAll('*').forEach(el=>{ if(closestP(el,W)!==p || inFallback(el)) return;
+      const ln=el.localName; if(ln==='blip'||ln==='imagedata'){ const id=el.getAttribute('r:embed')||el.getAttribute('r:id')||[...el.attributes].find(a=>/(^|:)(embed|id)$/.test(a.name) && /^rId/.test(a.value))?.value; if(id && !ids.includes(id)) ids.push(id); } });
+    for(const id of ids){ const im=await imgTexts(id); if(im) flow.push({im}); }
+  }
+  // item'lara böl
+  const segs=[]; let cur={item:null, texts:[], draw:[]};
+  const push=()=>{ if(cur.item!=null || cur.texts.length || cur.draw.length) segs.push(cur); };
+  flow.forEach(f=>{
+    if(f.t){ const m=f.t.match(/\bITEM\s*(?:NO\.?|#)?\s*[:\-]?\s*(\d+(?:\.\d+)?)/i);
+      if(m && (cur.item!=null ? cur.item!==m[1] : true)){ push(); cur={item:m[1], texts:[], draw:[]}; }
+      cur.texts.push(f.t); }
+    else cur.draw.push(f.im); });
+  push();
+  segs.forEach(s=>Object.assign(s, wordParse(s)));
+  return { name, header, segs };
+}
+function inFallback(el){ for(let e=el.parentNode; e && e.nodeType===1; e=e.parentNode) if(e.localName==='Fallback') return true; return false; }
+function closestP(el,W){ for(let e=el.parentNode; e && e.nodeType===1; e=e.parentNode) if(e.localName==='p' && e.namespaceURI===W) return e; return null; }
+function paraText(p,W){ let s='';
+  p.querySelectorAll('*').forEach(el=>{ if(el.namespaceURI!==W || closestP(el,W)!==p || inFallback(el)) return;
+    if(el.localName==='t') s+=el.textContent; else if(el.localName==='tab') s+=' '; else if(el.localName==='br' || el.localName==='cr') s+=' ';
+    else if(el.localName==='sym'){ const c=parseInt(el.getAttribute('w:char')||'',16); if(c) s+=String.fromCharCode(c>=0xF000?c-0xF000:c); } });
+  return s.replace(/\s+/g,' ').trim(); }
+
+// ---- değerleri ayıkla ----
+const NUM='(-?(?:\\d+\\.?\\d*|\\.\\d+))';
+function wordParse(s){
+  const all=[...s.texts, ...s.draw.flatMap(d=>d.texts)].join(' | ');
+  const pick=re=>{ const m=all.match(re); return m?m[1]:null; };
+  const o={ tool:pick(/\bTOOL\s*(?:NO\.?|#)?\s*[:\-]?\s*T?(\d+)/i), offset:pick(/\bOFFSET\s*(?:NO\.?|#)?\s*[:\-]?\s*(\d+)/i),
+            rad:null, mat:pick(/\b(CARBIDE|CERAMIC|CBN|PCBN|PCD|CERMET|HSS)\b/i), desc:'' };
+  const r=all.match(/\bR\s*\.?\s*(\d*\.\d+)/i) || all.match(/\bRAD(?:IUS)?\s*[:=]?\s*(\d*\.\d+)/i); if(r) o.rad=parseFloat(r[1]);
+  const d=s.texts.find(t=>/\b(ROUGH|FINISH|SEMI|GROOVE|FACE|BORE|TURN|CHAMFER|KANAL)\b/i.test(t) && !/\bITEM\b/i.test(t)); if(d) o.desc=d;
+  // A/C değerleri: "A/C Ø9.8282", "A/C 6.7867", "A/C DIA 9.8"
+  o.ac=[];
+  const re=new RegExp('A\\s*/\\s*C\\s*[:=]?\\s*(Ø|⌀|∅|ø|%%[cC]|DIA\\.?)?\\s*'+NUM,'g');
+  const scan=(txt,src)=>{ let m; re.lastIndex=0; while((m=re.exec(txt))!==null){ let ax=m[1]?'X':'?'; const tail=txt.slice(re.lastIndex, re.lastIndex+12);
+      if(!m[1] && /^\s*(DIA|Ø)/i.test(tail)) ax='X'; else if(!m[1] && /^\s*(DROP|DEPTH|Z\b)/i.test(tail)) ax='Z';
+      o.ac.push({v:parseFloat(m[2]), ax, raw:m[0].trim(), src}); } };
+  s.texts.forEach(t=>scan(t,'metin'));
+  s.draw.forEach((dw,k)=>dw.texts.forEach(t=>scan(t,'çizim'+(s.draw.length>1?' '+(k+1):''))));
+  return o;
+}
+
+// ---- programla eşleştir ----
+function wNorm(v){ if(v==null) return ''; const f=parseFloat(v); return isFinite(f) && /^\s*[\d.]+\s*$/.test(v) ? String(f) : String(v).trim().toUpperCase(); }
+function wFind(item){ const k=wNorm(item); return allItems().find(({it})=>wNorm(it.item)===k) || null; }
+function wCands(it){
+  const c=[];
+  it.refs.forEach(r=>r.vals.forEach(v=>c.push({ax:v.ax, v:v.v, src:(KTXT[r.kind]||'mesaj')+(r.n?' '+r.n:'')})));
+  if(it.xMin!=null){ c.push({ax:'X', v:it.xMin, src:'kesilen min X Ø'}); c.push({ax:'X', v:it.xMax, src:'kesilen max X Ø'}); }
+  if(it.zMin!=null){ c.push({ax:'Z', v:it.zMin, src:'kesilen min Z'}); c.push({ax:'Z', v:it.zMax, src:'kesilen max Z'}); }
+  return c;
+}
+function wCompare(ac, it){
+  const c=wCands(it).filter(x=>ac.ax==='?' || x.ax===ac.ax || x.ax==='?');
+  let best=null; c.forEach(x=>{ const d=ac.v-x.v; if(!best || Math.abs(d)<Math.abs(best.d)) best={...x, d}; });
+  return best;
+}
+function wTol(){ const t=parseFloat($('wTol').value); return t>=0 ? t : 0.0005; }
+function wRows(){ const rows=[]; WD.docs.forEach(doc=>doc.segs.forEach(s=>{ if(s.item==null) return; rows.push({doc, s, m:wFind(s.item)}); })); return rows; }
+
+function renderWord(){
+  const cnt=$('cntWord');
+  $('wClr').disabled=!WD.docs.length;
+  if(!WD.docs.length){ cnt.textContent='–'; $('wSt').textContent=''; $('wKpi').innerHTML=''; $('tWord').innerHTML='<span class="empty">Henüz Word dosyası yüklenmedi.</span>'; $('tWordAc').innerHTML='<span class="empty">—</span>'; $('tWordRaw').innerHTML='<span class="empty">—</span>'; return; }
+  const tol=wTol(), rows=wRows(), ok='<span class="st ok">uygun</span>', bad=t=>`<span class="st bad">${t||'farklı'}</span>`, na='<span class="dim">—</span>';
+  $('wSt').innerHTML=WD.docs.map(d=>`<span class="file">${xesc(d.name)}</span>`).join(', ');
+  let nAc=0, nBad=0, nNo=0;
+  // item tablosu
+  let h=`<table><thead><tr><th>Word dosyası</th><th>Item</th><th>Açıklama</th><th>Takım (Word)</th><th>Takım (program)</th><th>Offset (Word)</th><th>Offset (program)</th><th class="n">Insert R (Word)</th><th class="n">RAD (program)</th><th>Malzeme</th><th class="n">A/C sayısı</th><th class="n">Çizim</th><th>Durum</th></tr></thead><tbody>`;
+  rows.forEach(({doc,s,m})=>{
+    const it=m&&m.it, probs=[];
+    const tOk = !s.tool || !it ? null : parseInt(s.tool,10)===parseInt(it.tool,10);
+    const oOk = !s.offset || !it ? null : parseInt(s.offset,10)===parseInt(it.offset,10);
+    const rOk = s.rad==null || !it || it.radius==null ? null : Math.abs(s.rad-it.radius)<1e-6;
+    if(tOk===false) probs.push('takım'); if(oOk===false) probs.push('offset'); if(rOk===false) probs.push('radyus');
+    const acBad=it ? s.ac.filter(a=>{ const b=wCompare(a,it); return !b || Math.abs(b.d)>tol; }).length : 0;
+    if(acBad) probs.push(acBad+' A/C');
+    if(!it) nNo++;
+    const mk=(v,okv)=>v==null||v===''?na:(okv===false?`<b class="warn">${xesc(v)}</b>`:xesc(v));
+    const dt=s.draw.length ? `${s.draw.length} (${s.draw.reduce((a,d)=>a+d.texts.length,0)} yazı)` : '';
+    h+=`<tr class="${probs.length?'rbad':''}"><td>${xesc(doc.name)}</td><td><b>${xesc(s.item)}</b></td><td>${xesc(s.desc)}</td><td>${mk(s.tool,tOk)}</td><td>${it?'T'+xesc(tkey(it)):na}</td><td>${mk(s.offset,oOk)}</td><td>${it?xesc(it.offset||''):na}</td>
+      <td class="n">${mk(s.rad,rOk)}</td><td class="n">${it&&it.radius!=null?it.radius:na}</td><td>${xesc(s.mat||'')}${it&&it.material&&s.mat&&it.material.toUpperCase().indexOf(s.mat.toUpperCase())<0?' <span class="warn">(program: '+xesc(it.material)+')</span>':''}</td>
+      <td class="n">${s.ac.length||''}</td><td class="n">${dt}</td><td>${!programs.length?'<span class="dim">program yükle</span>':!it?bad('programda yok'):probs.length?bad(probs.join(', ')):ok}</td></tr>`;
+  });
+  $('tWord').innerHTML = rows.length ? h+'</tbody></table>' : '<span class="empty">Word dosyasında "ITEM …" başlığı bulunamadı – aşağıdaki "Okunan tüm yazılar" tablosuna bak.</span>';
+  // A/C tablosu
+  let g=`<table><thead><tr><th>Item</th><th>Kaynak</th><th>Word'deki yazı</th><th class="n">Değer</th><th>Eksen</th><th class="n sep">Programdaki en yakın</th><th>Program kaynağı</th><th class="n">Fark</th><th>Durum</th></tr></thead><tbody>`;
+  let any=false;
+  rows.forEach(({s,m})=>s.ac.forEach(a=>{ any=true; nAc++;
+    const b=m?wCompare(a,m.it):null, good=b && Math.abs(b.d)<=tol; if(m && !good) nBad++;
+    g+=`<tr class="${m&&!good?'rbad':''}"><td><b>${xesc(s.item)}</b></td><td>${xesc(a.src)}</td><td>${xesc(a.raw)}</td><td class="n"><b>${f4(a.v)}</b></td><td>${a.ax==='X'?'Ø':a.ax==='Z'?'Z':'?'}</td>
+      <td class="n sep">${b?f4(b.v):na}</td><td>${b?xesc(b.src):na}</td><td class="n">${b?(b.d>0?'+':'')+(Math.round(b.d*10000)/10000).toFixed(4):''}</td><td>${!m?'<span class="dim">item programda yok</span>':good?ok:bad(b?'':'karşılık yok')}</td></tr>`; }));
+  $('tWordAc').innerHTML = any ? g+'</tbody></table>' : '<span class="empty">A/C değeri okunamadı. Çizim yazıları aşağıda listelenmiyorsa, AutoCAD yazıları çizgi olarak kopyalamış olabilir (SHX yazı tipi).</span>';
+  // ham yazılar
+  let r=`<table><thead><tr><th>Word dosyası</th><th>Item</th><th>Word metni</th><th>Çizim(ler)</th></tr></thead><tbody>`;
+  WD.docs.forEach(doc=>{
+    if(doc.header.length) r+=`<tr><td>${xesc(doc.name)}</td><td class="dim">üst/alt bilgi</td><td class="msg">${doc.header.map(xesc).join('<br>')}</td><td></td></tr>`;
+    doc.segs.forEach(s=>{ r+=`<tr><td>${xesc(doc.name)}</td><td><b>${s.item!=null?xesc(s.item):'<span class="dim">(ITEM öncesi)</span>'}</b></td><td class="msg">${s.texts.map(xesc).join('<br>')||'<span class="empty">—</span>'}</td>
+      <td class="msg">${s.draw.map(d=>`<b>${xesc(d.img)}</b>: `+(d.texts.length?d.texts.map(xesc).join(' · '):`<span class="warn">${/^(emf|wmf)$/.test(d.ext)?'yazı yok (çizgi olarak çizilmiş olabilir)':d.ext.toUpperCase()+' resim – yazı okunamaz'}</span>`)).join('<br>')||'<span class="empty">—</span>'}</td></tr>`; }); });
+  $('tWordRaw').innerHTML=r+'</tbody></table>';
+  cnt.textContent=rows.length;
+  $('wKpi').innerHTML=`<div class="kpis" style="margin-bottom:12px">${kpiBox('Item (Word)', rows.length)}${kpiBox('A/C değeri', nAc)}${kpiBox('Farklı A/C', nBad, nBad?'badk':'')}${kpiBox('Programda olmayan item', programs.length?nNo:'–', nNo&&programs.length?'badk':'')}</div>`;
+}
+function wordSheets(){
+  if(!WD.docs.length) return [];
+  const tol=wTol(), n4=v=>v==null?'':Math.round(v*10000)/10000, rows=wRows();
+  const s1=[['Word dosyası','Item','Açıklama','Takım (Word)','Takım (program)','Offset (Word)','Offset (program)','Insert R (Word)','RAD (program)','Malzeme (Word)','Malzeme (program)','A/C sayısı']];
+  rows.forEach(({doc,s,m})=>{ const it=m&&m.it; s1.push([doc.name, s.item, s.desc, s.tool||'', it?'T'+tkey(it):'', s.offset||'', it?it.offset||'':'', s.rad==null?'':s.rad, it&&it.radius!=null?it.radius:'', s.mat||'', it?it.material:'', s.ac.length]); });
+  const s2=[['Item','Kaynak','Word yazısı','Değer','Eksen','Programdaki en yakın','Program kaynağı','Fark','Durum']];
+  rows.forEach(({s,m})=>s.ac.forEach(a=>{ const b=m?wCompare(a,m.it):null; s2.push([s.item, a.src, a.raw, n4(a.v), a.ax==='X'?'Ø':a.ax, b?n4(b.v):'', b?b.src:'', b?n4(b.d):'', !m?'item programda yok':b&&Math.abs(b.d)<=tol?'uygun':'farklı']); }));
+  return [{name:'Word Talimatı', rows:s1, widths:[24,8,22,12,14,12,14,14,12,14,14,10]}, {name:'Word AC', rows:s2, widths:[8,10,22,11,7,18,24,10,12]}];
+}
+async function loadDocx(name, buf){
+  try{ const d=await readDocx(name, buf); WD.docs=WD.docs.filter(x=>x.name!==name); WD.docs.push(d); }
+  catch(e){ alert(name+' okunamadı: '+e.message); return; }
+  renderWord(); showTab('word');
+}
+(function wordEvents(){
+  $('wBtn').onclick=()=>$('wFi').click();
+  $('wFi').onchange=e=>{ [...e.target.files].forEach(f=>f.arrayBuffer().then(b=>loadDocx(f.name,b))); e.target.value=''; };
+  $('wClr').onclick=()=>{ WD.docs=[]; renderWord(); };
+  $('wTol').oninput=renderWord;
+  const p=$('p-word');
+  ['dragenter','dragover'].forEach(ev=>p.addEventListener(ev,e=>e.preventDefault()));
+  p.addEventListener('drop',e=>{ e.preventDefault(); [...e.dataTransfer.files].forEach(f=>{ if(/\.docx$/i.test(f.name)) f.arrayBuffer().then(b=>loadDocx(f.name,b)); }); });
+})();
+
 // ---------------- olaylar ----------------
-function readFiles(list){ [...list].forEach(f=>{ const r=new FileReader(); r.onload=()=>{ if(/\.dxf$/i.test(f.name)) loadModel(f.name, r.result); else addProgram(f.name, r.result); }; r.readAsText(f); }); }
+function readFiles(list){ [...list].forEach(f=>{ if(/\.docx$/i.test(f.name)){ f.arrayBuffer().then(b=>loadDocx(f.name,b)); return; } const r=new FileReader(); r.onload=()=>{ if(/\.dxf$/i.test(f.name)) loadModel(f.name, r.result); else addProgram(f.name, r.result); }; r.readAsText(f); }); }
 const dz=$('drop');
 dz.onclick=()=>$('fi').click();
 $('fi').onchange=e=>{ readFiles(e.target.files); e.target.value=''; };
