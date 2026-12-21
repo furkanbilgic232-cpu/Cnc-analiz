@@ -128,7 +128,8 @@
         <div class="f"><span>Tezgâh güç sınırı <small>kW (0 = yok)</small></span><input type="number" id="oPmax" value="0" step="1"></div>
         <div class="f"><span>Parça boyu <small class="u">inch</small></span><input type="number" id="oChunk" step="0.01"></div>
         <div class="f"><span>Giriş hareketinde F'i artırma <small>(önerilen)</small></span><input type="checkbox" id="oEngage" checked></div>
-        <div class="f"><span>Uzun G01 satırlarını böl</span><input type="checkbox" id="oSplit" checked></div>
+        <div class="f"><span>F nerede değişebilir</span><select id="oFmode" style="width:180px"><option value="block" selected>Yalnız mevcut blok sınırlarında</option><option value="pass">Geçiş başına tek F (kesim içinde sabit)</option><option value="free">Satır içinde bölebilir (en çok kazanç)</option></select></div>
+        <div class="f"><span>Bloklar arası maks. F değişimi <small>% (0 = sınırsız)</small></span><input type="number" id="oRamp" value="0" step="5"></div>
         <div class="f"><span>Min. değişiklik <small>%</small></span><input type="number" id="oMinCh" value="3" step="1"></div>
         <div class="f"><span>NC'de N numaralarını yeniden sırala</span><input type="checkbox" id="oRenum" checked></div>
         <div class="f"><span>N başlangıç / adım <small>(boş = programdan)</small></span><span><input type="number" id="oNStart" placeholder="oto" style="width:58px"> <input type="number" id="oNStep" placeholder="oto" style="width:58px"></span></div>
@@ -876,10 +877,10 @@ function runOptimization(res0, cfg) {
   // satır planları
   const fDec = metric ? 3 : 4, xDec = metric ? 3 : 4, fq = Math.pow(10, fDec);
   const roundF = f => Math.round(f * fq) / fq;
-  const plans = {};
+  const plans = {}, segsOf = new Map();
   cuts.forEach(m => {
     const ch = m.chunks; if (!ch || !ch.length) return;
-    const canSplit = cfg.split && m.mode === 'G01' && !m.inc && ch.length >= 2;
+    const canSplit = cfg.fmode === 'free' && m.mode === 'G01' && !m.inc && ch.length >= 2;
     let segs = [];
     if (canSplit) {
       let cur = null;
@@ -898,6 +899,28 @@ function runOptimization(res0, cfg) {
         }
       }
     } else segs = [{ list: ch, min: Math.min.apply(null, ch.map(c => c.f1)) }];
+    segsOf.set(m, segs);
+  });
+  // geçişler: ardışık G95 kesme hareketleri (arada konumlama yok)
+  const passes = []; { let P = null; moves.forEach(m => { if (segsOf.has(m)) { if (!P) passes.push(P = []); P.push(m); } else P = null; }); }
+  const hasCut = m => m.chunks.some(c => c.cls === 'cut');
+  passes.forEach(P => {
+    if (cfg.fmode === 'pass') { // malzemeyle temas boyunca tek F; değişim yalnız giriş/çıkışta (havada)
+      const i0 = P.findIndex(hasCut); if (i0 >= 0) {
+        let i1 = P.length - 1; while (!hasCut(P[i1])) i1--;
+        const span = P.slice(i0, i1 + 1);
+        const fmin = Math.min(...span.flatMap(m => m.chunks.filter(c => c.cls === 'cut').map(c => c.f1)));
+        span.forEach(m => segsOf.get(m).forEach(s => { s.min = fmin; }));
+      }
+    }
+    if (cfg.ramp > 0) { // ardışık kesim blokları arasında en fazla %ramp değişim (yalnız düşürerek)
+      const k = 1 + cfg.ramp / 100, seq = P.flatMap(m => segsOf.get(m)).filter(s => s.list.some(c => c.cls === 'cut'));
+      for (let i = 1; i < seq.length; i++) seq[i].min = Math.min(seq[i].min, seq[i - 1].min * k);
+      for (let i = seq.length - 2; i >= 0; i--) seq[i].min = Math.min(seq[i].min, seq[i + 1].min * k);
+    }
+  });
+  cuts.forEach(m => {
+    const segs = segsOf.get(m); if (!segs) return;
     segs.forEach(s => {
       let f = roundF(s.min);
       if (Math.abs(f - m.F) / m.F < cfg.minCh / 100) f = m.F;
@@ -1112,7 +1135,7 @@ function readCfg() {
   return {
     stock: stockSegs(), kc: num('oKc'), mc: num('oMc'), mode: $('oMode').value, tgt: $('oTgt').value, tgtV: num('oTgtV'),
     fMinF: num('oFminF'), fMaxF: num('oFmaxF'), fAbsMin: num('oFabsMin'), fAbsMax: num('oFabsMax'), fAir: num('oFair'),
-    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), split: $('oSplit').checked, keepEngage: $('oEngage').checked,
+    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), fmode: $('oFmode').value, ramp: num('oRamp') || 0, keepEngage: $('oEngage').checked,
     minCh: num('oMinCh') || 0, defRad: num('oDefRad')
   };
 }
