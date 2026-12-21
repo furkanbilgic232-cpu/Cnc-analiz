@@ -138,6 +138,7 @@
     <div id="optWarn" style="margin-top:8px"></div>
     <div class="row" style="justify-content:space-between">
       <div class="legend"><span><i style="background:#ffc478"></i>bu op. kaldırılan</span><span><i style="background:#969eaa"></i>kalan malzeme</span><span><i style="background:#58a6ff"></i>hava kesmesi</span><span><i style="background:#8a939e"></i>yakın (F aynı)</span><span><i style="background:linear-gradient(90deg,hsl(130,80%,45%),hsl(60,80%,42%),hsl(0,80%,40%))"></i>yük düşük → yüksek</span></div>
+      <div class="f"><span>Göster</span><select id="oItem" style="width:300px"><option value="">Tüm itemler</option></select> <button id="bPrev" class="ghost" title="Önceki item">◀</button><button id="bNext" class="ghost" title="Sonraki item">▶</button></div>
       <div class="f"><span>Renk</span><select id="oColor" style="width:170px"><option value="b">Yük (önce)</option><option value="a">Yük (sonra)</option><option value="f">F değişimi (yeşil ↑ / kırmızı ↓)</option></select> <button id="bFit" class="ghost">Sığdır</button></div>
     </div>
     <canvas id="cv" width="1240" height="620" style="margin-top:6px"></canvas>
@@ -726,7 +727,7 @@ function runOptimization(res0, cfg) {
     const mt = /ADJUST\s*([XZ])\s*-?\s*OFFSET\s*W\s*\/?\s*([\d.]+)\s*REF\.?\s*([\d.]+)/i.exec(ln); if (!mt) return;
     let mv = null; for (const m of res0.moves) { if (m.li < idx) mv = m; else break; }
     if (!mv || mv.x1 == null) return;
-    touches.push({ idx, axis: mt[1].toUpperCase(), shim: parseFloat(mt[2]), ref: parseFloat(mt[3]), z: mv.z1, r: mv.x1 / 2, R: radOf(mv), done: false });
+    touches.push({ idx, axis: mt[1].toUpperCase(), shim: parseFloat(mt[2]), ref: parseFloat(mt[3]), z: mv.z1, r: mv.x1 / 2, R: radOf(mv), item: mv.item, done: false });
   });
   function evalTouch(t) {
     t.done = true;
@@ -767,6 +768,8 @@ function runOptimization(res0, cfg) {
   }
 
   const chunks = [];
+  const itemIx = new Map(); res0.items.forEach((it, i) => itemIx.set(it, i + 1));
+  const remBy = new Uint16Array(g.nr * g.nz); // 0 = kaldırılmadı, k = items[k-1] kaldırdı
   let posHits = [];
   moves.forEach(m => {
     touches.forEach(t => { if (!t.done && t.idx < m.li) evalTouch(t); });
@@ -775,6 +778,7 @@ function runOptimization(res0, cfg) {
     const R = cut ? radOf(m) : (m.item && m.item.radius != null ? m.item.radius : cfg.defRad);
     const O = offsets(R), a = g.a;
     const nS = Math.max(1, Math.ceil(m.g.len / (res * 0.7)));
+    const ixm = itemIx.get(m.item) || 0;
     if (cut) {
       const nCh = Math.max(1, Math.round(m.g.len / cfg.chunk));
       m.chunks = [];
@@ -793,7 +797,7 @@ function runOptimization(res0, cfg) {
       if (cut) {
         const c = m.chunks[Math.min(m.chunks.length - 1, Math.floor(t * m.chunks.length))];
         let cnt = 0;
-        for (let q = 0; q < O.disc.length; q++) { const id = base + O.disc[q]; if (a[id]) { a[id] = 0; cnt++; } }
+        for (let q = 0; q < O.disc.length; q++) { const id = base + O.disc[q]; if (a[id]) { a[id] = 0; remBy[id] = ixm; cnt++; } }
         c.cells += cnt;
         if (!c.near) { for (let q = 0; q < O.ann.length; q++) if (a[base + O.ann[q]]) { c.near = true; break; } if (cnt) c.near = true; }
       } else {
@@ -946,7 +950,7 @@ function runOptimization(res0, cfg) {
     G.ch.forEach(c => { o.len += c.len; if (c.cls === 'air') o.air += c.len; if (c.cls === 'near') o.near += c.len; o.t0 += c.t0; o.t1 += c.t1; o.Fmax0 = Math.max(o.Fmax0, c.Fc0); o.Fmax1 = Math.max(o.Fmax1, c.Fc1); o.Pmax0 = Math.max(o.Pmax0, c.P0); o.Pmax1 = Math.max(o.Pmax1, c.P1); });
     return o;
   }).sort((a, b) => a.key.localeCompare(b.key));
-  return { metric, grid: g, init, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), changed, plans, fDec };
+  return { metric, grid: g, init, remBy, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), changed, plans, fDec };
 }
 
 // ---------- app ----------
@@ -1029,8 +1033,19 @@ function optRefresh() {
   if (prev !== '' && +prev < programs.length) sel.value = prev;
   $('bOpt').disabled = programs.length === 0;
   if (!programs.length) { lastOpt = null; $('bNc').disabled = true; $('optSum').innerHTML = ''; $('optLines').innerHTML = ''; $('optWarn').innerHTML = ''; }
-  syncUnits();
+  syncUnits(); fillItems();
   if (!lastOpt) drawView(true);
+}
+function viewProg() { return (lastOpt && !showPrev) ? lastOpt.prog : (showPrev && stockPrev ? stockPrev.prog : curProg()); }
+function selIx(p) { const v = $('oItem').value; if (v === '' || !p) return 0; const it = p.res.items[+v]; return it ? +v + 1 : 0; }
+function selItem() { const p = viewProg(), k = selIx(p); return k ? p.res.items[k - 1] : null; }
+const inSel = it => { const s = selItem(); return !s || it === s; };
+function fillItems() {
+  const p = viewProg(), sel = $('oItem'), prev = sel.value, key = p ? p.file + '|' + p.res.items.length : '';
+  if (sel.dataset.key === key) return;
+  sel.dataset.key = key;
+  sel.innerHTML = '<option value="">Tüm itemler</option>' + (p ? p.res.items.map((it, i) => `<option value="${i}">Item ${xesc(it.item)} · T${xesc(it.tool || '?')}${it.radius != null ? ' R' + it.radius : ''} · ${xesc(it.desc)}</option>`).join('') : '');
+  if (prev !== '' && p && +prev < p.res.items.length) sel.value = prev;
 }
 function curProg() { const i = +$('oProg').value; return programs[i] || null; }
 function syncUnits() {
@@ -1104,7 +1119,7 @@ function doOptimize() {
       const t0 = performance.now();
       const cfg = readCfg();
       if (cfg.tgt === 'man' && !(cfg.tgtV > 0)) throw new Error('Manuel hedef değeri girin.');
-      lastOpt = runOptimization(p.res, cfg); lastOpt.prog = p; lastOpt.cfg = cfg; showPrev = false;
+      lastOpt = runOptimization(p.res, cfg); lastOpt.prog = p; lastOpt.cfg = cfg; showPrev = false; fillItems();
       $('optSt').textContent = `Bitti (${Math.round(performance.now() - t0)} ms, ızgara ${lastOpt.grid.nr}×${lastOpt.grid.nz}, hücre ${r3(lastOpt.grid.res * 1000) / 1000} ${unitOf(p)}).`;
       $('bNc').disabled = false;
       renderOpt(); drawView(true);
@@ -1122,7 +1137,7 @@ function renderOpt() {
   h += `<tr style="font-weight:600;background:#f7f9fc"><td>TOPLAM</td><td></td><td></td><td></td><td></td><td></td><td></td><td class="n">${r2(T0)}</td><td class="n">${r2(T1)}</td><td class="n">${T0 ? Math.round(100 * (T0 - T1) / T0) : 0}% (${r2(T0 - T1)} dk)</td></tr></table>`;
   $('optSum').innerHTML = h;
   renderTouches(o);
-  const rows = o.changed.slice(0, 3000).map(c => {
+  const rows = o.changed.filter(c => inSel(c.m.item)).slice(0, 3000).map(c => {
     const ch = c.m.chunks || [], cut = ch.filter(x => x.cls === 'cut');
     const cls = !ch.length ? 'modal F' : cut.length ? (ch.some(x => x.cls === 'air') ? 'kesme + hava' : 'kesme') : (ch.some(x => x.cls === 'air') ? 'hava' : 'yakın');
     const apA = cut.length ? cut.reduce((s, x) => s + x.ap * x.len, 0) / cut.reduce((s, x) => s + x.len, 0) : 0, apM = Math.max(0, ...cut.map(x => x.ap));
@@ -1137,7 +1152,7 @@ function renderTouches(o) {
   const T = o.touches || [], u = unitOf(o.prog), U = o.metric ? 25.4 : 1, L = o.prog.res.lines;
   if (!T.length) { $('optTouch').innerHTML = '<span class="empty">Programda ADJUST … OFFSET … REF ölçüm durağı bulunamadı.</span>'; return; }
   $('optTouch').innerHTML = `<table><tr><th>Satır</th><th>Eksen</th><th class="n">REF</th><th class="n">Uç merkezi (Ø / Z)</th><th class="n">Uç R</th><th class="n">Programdan yüzey (merkez ± R ± şim)</th><th class="n">Şim</th><th class="n">Model boşluğu, eksen yönünde (${u}, tek taraf)</th><th class="n">Fark</th><th class="n">En yakın stok, her yön</th><th>Sonuç</th></tr>` +
-    T.map(t => { const bad = touchBad(t, U);
+    T.filter(t => inSel(t.item)).map(t => { const bad = touchBad(t, U);
       return `<tr><td>${nLabel(L, t.idx)}</td><td>${t.axis}</td><td class="n">${t.ref}</td><td class="n">Ø${fmtNum(2 * t.r, 4)} / Z${fmtNum(t.z, 4)}</td><td class="n">${t.R}</td><td class="n">${t.calc != null ? fmtNum(t.calc, 4) + (Math.abs(t.calc - t.ref) > 0.003 * U ? ' <span class="warn">(REF ile ' + fmtNum(t.calc - t.ref, 4) + ')</span>' : '') : ''}</td><td class="n">${t.shim}</td>` +
         `<td class="n">${t.out ? 'ızgara dışı' : t.gap == null ? '<span class="warn">yakında stok yok</span>' : fmtNum(t.gap, 4)}</td><td class="n">${t.gap != null ? fmtNum(t.gap - t.shim, 4) : ''}</td><td class="n">${t.near != null ? fmtNum(t.near, 4) + (t.gap != null && t.near < t.gap - 0.003 * U ? ' <span class="note">(köşe / başka yüzey daha yakın)</span>' : '') : ''}</td>` +
         `<td>${t.out ? '—' : bad ? '<span class="warn">✗ stok modeli bu noktada ' + (t.gap == null || t.gap > t.shim ? 'eksik' : 'fazla') + '</span>' : '✓ uyumlu'}</td></tr>`; }).join('') + '</table>';
@@ -1169,10 +1184,10 @@ function inspect(e) {
   const o = lastOpt; if (!o) return;
   const cv = $('cv'), rc = cv.getBoundingClientRect(), x = (e.clientX - rc.left) * cv.width / rc.width, y = (e.clientY - rc.top) * cv.height / rc.height;
   let best = null, bd = 12;
-  o.chunks.forEach(c => { const n = c.m.g.arc ? 4 : 1; for (let q = 0; q < n; q++) {
+  o.chunks.forEach(c => { if (!inSel(c.m.item)) return; const n = c.m.g.arc ? 4 : 1; for (let q = 0; q < n; q++) {
     const [z1, r1] = c.m.g.at((c.q + q / n) / c.nCh), [z2, r2] = c.m.g.at((c.q + (q + 1) / n) / c.nCh);
     const d = segDist(x, y, SX(r1), SY(z1), SX(r2), SY(z2)); if (d < bd) { bd = d; best = { c }; } } });
-  (o.posHits || []).forEach(m => { for (let q = 0; q < 8; q++) { const [z1, r1] = m.g.at(q / 8), [z2, r2] = m.g.at((q + 1) / 8);
+  (o.posHits || []).forEach(m => { if (!inSel(m.item)) return; for (let q = 0; q < 8; q++) { const [z1, r1] = m.g.at(q / 8), [z2, r2] = m.g.at((q + 1) / 8);
     const d = segDist(x, y, SX(r1), SY(z1), SX(r2), SY(z2)); if (d < bd) { bd = d; best = { m }; } } });
   const u = unitOf(o.prog), L = o.prog.res.lines;
   if (!best) { pick = null; $('cvInfo').innerHTML = 'Yakında takım yolu yok.'; drawView(); return; }
@@ -1194,7 +1209,7 @@ function viewBounds() {
   const p = lastOpt ? lastOpt.prog : curProg();
   let b = null;
   const add = (z, r) => { if (!b) b = { z0: z, z1: z, r0: r, r1: r }; b.z0 = Math.min(b.z0, z); b.z1 = Math.max(b.z1, z); b.r0 = Math.min(b.r0, r); b.r1 = Math.max(b.r1, r); };
-  if (p) p.res.moves.forEach(m => { if (m.mode !== 'G00' && m.feedMode === 'G95' && m.spindle && m.x0 != null) { add(m.z0, m.x0 / 2); add(m.z1, m.x1 / 2); } });
+  if (p) p.res.moves.forEach(m => { if (m.mode !== 'G00' && m.feedMode === 'G95' && m.spindle && m.x0 != null && inSel(m.item)) { add(m.z0, m.x0 / 2); add(m.z1, m.x1 / 2); } });
   if (!b && dxfData) { try { mapDxf(dxfData.prims, mapping()).forEach(s => { add(s[0], s[1]); add(s[2], s[3]); }); } catch (e) {} }
   return b;
 }
@@ -1217,17 +1232,20 @@ function loadColor(c, mode) {
   return `hsl(${Math.round(130 * (1 - t))},80%,${40 + 5 * (1 - t)}%)`;
 }
 // görüntü piramidi: kaldırılan(2) > kalan(1) > hava(0) önceliğiyle maks-havuzlama, ince şeritler kaybolmaz
-function stockLevels(o) {
-  if (o.lv) return o.lv;
+function stockLevels(o, six) { // six: seçili item no (1..), 0 = hepsi
+  six = (o.remBy && six) ? six : 0;
+  o.lvc = o.lvc || {};
+  if (o.lvc[six]) return o.lvc[six];
   const g = o.grid; let w = g.nr, h = g.nz, a = new Uint8Array(w * h);
-  for (let s = 0; s < a.length; s++) a[s] = g.a[s] ? 1 : (o.init[s] ? 2 : 0);
+  if (!six) { for (let s = 0; s < a.length; s++) a[s] = g.a[s] ? 1 : (o.init[s] ? 2 : 0); }
+  else { const R = o.remBy; for (let s = 0; s < a.length; s++) { if (!o.init[s]) continue; const k = R[s]; a[s] = !k || k > six ? 1 : k === six ? 2 : 0; } }
   const lv = [{ w, h, a }];
   while (w > 64 || h > 64) {
     const w2 = Math.ceil(w / 2), h2 = Math.ceil(h / 2), b = new Uint8Array(w2 * h2);
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const v = a[j * w + i], t = (j >> 1) * w2 + (i >> 1); if (v > b[t]) b[t] = v; }
     lv.push({ w: w2, h: h2, a: b }); w = w2; h = h2; a = b;
   }
-  return (o.lv = lv);
+  return (o.lvc[six] = lv);
 }
 function drawView(refit) {
   const cv = $('cv'), ctx = cv.getContext('2d');
@@ -1237,7 +1255,7 @@ function drawView(refit) {
   const o = showPrev ? null : lastOpt, so = showPrev ? stockPrev : lastOpt;
   // ham parça / kaldırılan malzeme
   if (so) {
-    const g = so.grid, lv = stockLevels(so);
+    const g = so.grid, lv = stockLevels(so, selIx(so.prog));
     const k = Math.max(0, Math.min(lv.length - 1, Math.floor(Math.log2(1 / (g.res * vw.s)))));
     const L = lv[k], f = Math.pow(2, k);
     if (!L.img) {
@@ -1277,7 +1295,7 @@ function drawView(refit) {
   const p = o ? o.prog : curProg();
   if (p) {
     p.res.moves.forEach(m => {
-      if (m.x0 == null || m.len < 1e-9) return;
+      if (m.x0 == null || m.len < 1e-9 || !inSel(m.item)) return;
       const cut = m.mode !== 'G00' && m.feedMode === 'G95' && m.spindle;
       if (cut && o && m.chunks) return;
       const gm = moveGeom(m), n = gm.arc ? 16 : 1;
@@ -1288,10 +1306,11 @@ function drawView(refit) {
     ctx.setLineDash([]);
     if (o) {
       const mode = $('oColor').value; ctx.lineWidth = 3; ctx.lineCap = 'round';
-      o.chunks.forEach(c => { ctx.strokeStyle = loadColor(c, mode); ctx.beginPath(); const n = c.m.g.arc ? 6 : 1;
+      o.chunks.forEach(c => { if (!inSel(c.m.item)) return; ctx.strokeStyle = loadColor(c, mode); ctx.beginPath(); const n = c.m.g.arc ? 6 : 1;
         for (let q = 0; q <= n; q++) { const [z, r] = c.m.g.at((c.q + q / n) / c.nCh); q ? ctx.lineTo(SX(r), SY(z)) : ctx.moveTo(SX(r), SY(z)); } ctx.stroke(); });
       ctx.lineCap = 'butt';
       (o.posHits || []).forEach(m => {
+        if (!inSel(m.item)) return;
         ctx.strokeStyle = '#d00'; ctx.lineWidth = 2.5; ctx.beginPath();
         for (let q = 0; q <= 8; q++) { const [z, r] = m.g.at(q / 8); q ? ctx.lineTo(SX(r), SY(z)) : ctx.moveTo(SX(r), SY(z)); } ctx.stroke();
         const [z, r] = m.hit.at; ctx.beginPath(); ctx.arc(SX(r), SY(z), 6, 0, 2 * Math.PI); ctx.stroke();
@@ -1299,7 +1318,7 @@ function drawView(refit) {
     }
     const tsrc = showPrev ? stockPrev : o;
     if (tsrc && tsrc.touches) { const U = tsrc.metric ? 25.4 : 1;
-      tsrc.touches.forEach(t => { if (t.out) return; const bad = touchBad(t, U); ctx.strokeStyle = bad ? '#d00' : '#16a34a'; ctx.lineWidth = 2;
+      tsrc.touches.forEach(t => { if (t.out || !inSel(t.item)) return; const bad = touchBad(t, U); ctx.strokeStyle = bad ? '#d00' : '#16a34a'; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(SX(t.r), SY(t.z), Math.max(3, t.R * vw.s), 0, 2 * Math.PI); ctx.stroke();
         ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(SX(t.r), SY(t.z), Math.max(4, (t.R + t.shim) * vw.s), 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
         if (t.gap != null) { ctx.beginPath(); ctx.moveTo(SX(t.r), SY(t.z)); ctx.lineTo(SX(t.nr), SY(t.nz)); ctx.stroke(); } }); }
@@ -1321,11 +1340,15 @@ function drawView(refit) {
   cv.addEventListener('dblclick', () => drawView(true));
 })();
 fillMats();
-$('oProg').onchange = () => { syncUnits(); drawView(true); };
+$('oProg').onchange = () => { syncUnits(); fillItems(); drawView(true); };
 $('oDxf').onchange = e => { if (e.target.files[0]) loadDxf(e.target.files[0]); e.target.value = ''; };
 ['oOri', 'oAx', 'oZ0', 'oSr', 'oSz', 'oSc', 'oTol', 'oDmin', 'oDmax', 'oZmin', 'oZmax'].forEach(id => $(id).addEventListener('change', () => drawView()));
 document.querySelectorAll('input[name=oStock]').forEach(r => r.onchange = () => drawView());
 $('oColor').onchange = () => drawView();
+function onItemChange() { pick = null; $('cvInfo').innerHTML = ''; drawView(true); if (lastOpt) renderOpt(); else if (stockPrev) renderTouches(stockPrev); }
+$('oItem').onchange = onItemChange;
+const stepItem = d => { const sel = $('oItem'), n = sel.options.length; if (n < 2) return; sel.selectedIndex = (sel.selectedIndex + d + n) % n; onItemChange(); };
+$('bPrev').onclick = () => stepItem(-1); $('bNext').onclick = () => stepItem(1);
 $('oTgt').onchange = () => { $('oTgtV').disabled = $('oTgt').value !== 'man'; };
 $('oMode').onchange = () => { $('tgtU').textContent = $('oMode').value === 'F' ? 'N' : ($('oProg').value && curProg() && curProg().res.metric ? 'mm' : 'inch'); };
 $('bOpt').onclick = doOptimize;
@@ -1337,7 +1360,7 @@ $('bStock').onclick = () => {
   setTimeout(() => {
     try {
       const cfg = readCfg(); cfg.stockOnly = true;
-      stockPrev = runOptimization(p.res, cfg); stockPrev.prog = p; showPrev = true;
+      stockPrev = runOptimization(p.res, cfg); stockPrev.prog = p; showPrev = true; fillItems();
       $('optWarn').innerHTML = stockPrev.warnings.map(w => `<div class="warn">⚠ ${xesc(w)}</div>`).join('');
       renderTouches(stockPrev);
       $('optSt').textContent = 'Gri alan = programın gördüğü ham parça. Takım yolunun dışında kalan gri ya da içinde kalan beyaz alan varsa çizim/eşleme yanlıştır.';
