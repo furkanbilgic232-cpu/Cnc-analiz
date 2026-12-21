@@ -107,8 +107,7 @@
         <div class="f"><span>Z0 koordinatı (çizimde)</span><input type="number" id="oZ0" value="0" step="0.001"></div>
         <div class="f"><span>Yarıçap / Z yönü</span><span><select id="oSr" style="width:58px"><option value="1">+</option><option value="-1">−</option></select> <select id="oSz" style="width:58px"><option value="1">+</option><option value="-1">−</option></select></span></div>
         <div class="f"><span>Ölçek</span><input type="number" id="oSc" value="1" step="0.0001"></div>
-        <div class="f"><span>Yalnız kapalı konturlar <small>(önerilen)</small></span><input type="checkbox" id="oClosed" checked></div>
-        <div class="f"><span>Birleştirme toleransı <small class="u">inch</small></span><input type="number" id="oTol" value="0.0005" step="0.0001"></div>
+        <div class="f"><span>Boşluk kapatma <small class="u">inch</small></span><input type="number" id="oTol" value="0.002" step="0.001"></div>
         <div id="oDxfDiag" class="note"></div>
         <label style="display:block;margin-top:6px"><input type="radio" name="oStock" value="rect"> Dikdörtgen ham parça</label>
         <div class="f"><span>Ø min / Ø max <small class="u">inch</small></span><span><input type="number" id="oDmin" step="0.001" style="width:70px"> <input type="number" id="oDmax" step="0.001" style="width:70px"></span></div>
@@ -131,6 +130,7 @@
     </div>
     <div class="row">
       <button id="bOpt" disabled>Simüle et ve optimize et</button>
+      <button id="bStock" class="ghost">Ham parçayı kontrol et</button>
       <button id="bNc" class="ghost" disabled>Optimize NC indir</button>
       <span id="optSt" class="note"></span>
     </div>
@@ -436,25 +436,75 @@ function fillSegments(g, segs) {
     }
   }
 }
-// segmentleri uç noktalarından zincirle; tüm düğüm dereceleri çift olan bileşen = kapalı kontur
-function stockComponents(segs, closedOnly, tol) {
-  if (!closedOnly) return { comps: [segs], open: [] };
-  tol = tol || 1e-4;
-  const map = new Map(), deg = [];
+// Çizgileri duvar say, alanı dışarıdan taşma dolgusuyla doldur; dışarıdan ulaşılamayan her bölge = malzeme.
+// T birleşimleri, ortak kenarlar, iç içe konturlar sorun olmaz; 'gap' kadar boşluklar kapanır. Açık (sarkan) çizgiler malzeme sayılmaz.
+function fillByFlood(g, segs, gap) {
+  let z0 = g.z0, z1 = g.z0 + g.nz * g.res, r0 = g.r0, r1 = g.r0 + g.nr * g.res;
+  segs.forEach(q => { z0 = Math.min(z0, q[0], q[2]); z1 = Math.max(z1, q[0], q[2]); r0 = Math.min(r0, q[1], q[3]); r1 = Math.max(r1, q[1], q[3]); });
+  const pad = Math.max(3 * gap, 0.01 * Math.max(z1 - z0, r1 - r0));
+  z0 -= pad; z1 += pad; r0 -= pad; r1 += pad;
+  let h = g.res; while (((r1 - r0) / h) * ((z1 - z0) / h) > 1.6e7) h *= 1.15;
+  const W = Math.ceil((r1 - r0) / h) + 1, H = Math.ceil((z1 - z0) / h) + 1, M = new Uint8Array(W * H); // 1 duvar, 2 dış
+  const gc = Math.max(0, Math.round(gap / 2 / h)), wo = [];
+  for (let dj = -gc; dj <= gc; dj++) for (let di = -gc; di <= gc; di++) if (di * di + dj * dj <= gc * gc + 0.01) wo.push([di, dj]);
+  segs.forEach(q => {
+    const n = Math.max(1, Math.ceil(Math.hypot(q[2] - q[0], q[3] - q[1]) / (h * 0.5)));
+    for (let k = 0; k <= n; k++) {
+      const z = q[0] + (q[2] - q[0]) * k / n, r = q[1] + (q[3] - q[1]) * k / n;
+      const ci = Math.floor((r - r0) / h), cj = Math.floor((z - z0) / h);
+      for (const [di, dj] of wo) { const i = ci + di, j = cj + dj; if (i >= 0 && i < W && j >= 0 && j < H) M[j * W + i] = 1; }
+    }
+  });
+  // satır-aralığı (span) taşma dolgusu, 4-komşuluk
+  const st = [];
+  for (let i = 0; i < W; i++) { st.push(i, (H - 1) * W + i); }
+  for (let j = 0; j < H; j++) { st.push(j * W, j * W + W - 1); }
+  while (st.length) {
+    const id = st.pop(); if (M[id] !== 0) continue;
+    const j = (id / W) | 0, row = j * W; let a = id - row, b = a;
+    while (a > 0 && M[row + a - 1] === 0) a--;
+    while (b < W - 1 && M[row + b + 1] === 0) b++;
+    for (let x = a; x <= b; x++) M[row + x] = 2;
+    for (const jj of [j - 1, j + 1]) {
+      if (jj < 0 || jj >= H) continue;
+      const rr = jj * W; let prev = false;
+      for (let x = a; x <= b; x++) { const f = M[rr + x] === 0; if (f && !prev) st.push(rr + x); prev = f; }
+    }
+  }
+  // iç = 0; iç bölgeye komşu duvar hücreleri de malzeme (kontur çizgisine kadar)
+  const F = new Uint8Array(W * H); let inside = 0;
+  for (let q = 0; q < M.length; q++) if (M[q] === 0) { F[q] = 1; inside++; }
+  const g2 = gc + 1;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    if (M[j * W + i] !== 1) continue;
+    search: for (let dj = -g2; dj <= g2; dj++) for (let di = -g2; di <= g2; di++) {
+      const x = i + di, y = j + dj; if (x < 0 || x >= W || y < 0 || y >= H) continue;
+      if (M[y * W + x] === 0 && di * di + dj * dj <= g2 * g2) { F[j * W + i] = 1; break search; }
+    }
+  }
+  for (let j = 0; j < g.nz; j++) {
+    const jj = Math.floor((g.z0 + (j + 0.5) * g.res - z0) / h);
+    for (let i = 0; i < g.nr; i++) { const ii = Math.floor((g.r0 + (i + 0.5) * g.res - r0) / h); if (F[jj * W + ii]) g.a[j * g.nr + i] = 1; }
+  }
+  return { insideArea: inside * h * h };
+}
+// sarkan (bir ucu boşta) çizgileri bul: derecesi 1 olan düğümleri tekrar tekrar buda
+function danglingSegs(segs, tol) {
+  const map = new Map(), adj = [];
   const node = (z, r) => {
     const kz = Math.round(z / tol), kr = Math.round(r / tol);
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const k = (kz + a) + ',' + (kr + b); if (map.has(k)) return map.get(k); }
-    const id = deg.length; deg.push(0); map.set(kz + ',' + kr, id); return id;
+    const id = adj.length; adj.push([]); map.set(kz + ',' + kr, id); return id;
   };
-  const se = segs.map(s => [node(s[0], s[1]), node(s[2], s[3])]);
-  const par = deg.map((_, i) => i), find = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
-  se.forEach(([a, b]) => { if (a === b) return; deg[a]++; deg[b]++; par[find(a)] = find(b); });
-  const bad = new Set(); deg.forEach((d, i) => { if (d % 2) bad.add(find(i)); });
-  const groups = new Map();
-  segs.forEach((sg, k) => { const [a, b] = se[k]; if (a === b) return; const r = find(a); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(sg); });
-  const comps = [], open = [];
-  groups.forEach((list, r) => (bad.has(r) ? open : comps).push(list));
-  return { comps, open };
+  const se = segs.map((q, k) => { const a = node(q[0], q[1]), b = node(q[2], q[3]); if (a !== b) { adj[a].push(k); adj[b].push(k); } return [a, b]; });
+  const deg = adj.map(l => l.length), rm = new Uint8Array(segs.length), qu = [];
+  deg.forEach((d, i) => { if (d === 1) qu.push(i); });
+  while (qu.length) {
+    const n = qu.pop(); if (deg[n] !== 1) continue;
+    const e = adj[n].find(k => !rm[k]); if (e == null) continue;
+    rm[e] = 1; const [a, b] = se[e], o = a === n ? b : a; deg[n]--; deg[o]--; if (deg[o] === 1) qu.push(o);
+  }
+  return segs.filter((_, k) => rm[k]);
 }
 function nLabel(lines, li) { const m = /^\s*N(\d+)/i.exec(lines[li] || ''); return m ? 'N' + m[1] : 'satır ' + (li + 1); }
 function rectSegs(Dmin, Dmax, zmin, zmax) {
@@ -628,14 +678,18 @@ function runOptimization(res0, cfg) {
   });
   const mg = maxRad + cfg.safety + 0.1 * U;
   bb = { r0: bb.r0 - mg, r1: bb.r1 + mg, z0: bb.z0 - mg, z1: bb.z1 + mg };
-  let res = Math.max(0.0008 * U, minRad / 25);
-  while (((bb.r1 - bb.r0) / res) * ((bb.z1 - bb.z0) / res) > 6e6) res *= 1.15;
+  let res = Math.max(0.0008 * U, minRad / 20);
+  while (((bb.r1 - bb.r0) / res) * ((bb.z1 - bb.z0) / res) > 5e6) res *= 1.15;
   const g = { r0: bb.r0, z0: bb.z0, res, nr: Math.ceil((bb.r1 - bb.r0) / res), nz: Math.ceil((bb.z1 - bb.z0) / res) };
   g.a = new Uint8Array(g.nr * g.nz);
-  cfg.stockComps.forEach(c => fillSegments(g, c));
+  if (cfg.stock.segs) {
+    const fr = fillByFlood(g, cfg.stock.segs, cfg.stock.gap);
+    if (fr.insideArea <= 0) warnings.push('Çizimde kapalı (dışarıdan ulaşılamayan) bölge bulunamadı: seçili katmanlarda ham parça konturu yok ya da konturda boşluk toleransından büyük bir açıklık var. “Boşluk kapatma” değerini artırın veya çizimde konturu kapatın.');
+  } else cfg.stock.comps.forEach(c => fillSegments(g, c));
   const init = g.a.slice();
   let stockCells = 0; for (let q = 0; q < init.length; q++) stockCells += init[q];
-  if (!stockCells) warnings.push('Ham parça kesme bölgesiyle hiç kesişmiyor: eşleme (eksen / Z0 / yön) ayarlarını kontrol edin.');
+  if (!stockCells && !warnings.length) warnings.push('Ham parça kesme bölgesiyle hiç kesişmiyor: eşleme (eksen / Z0 / yön) ayarlarını kontrol edin.');
+  if (cfg.stockOnly) return { metric, grid: g, init, warnings, stockOnly: true };
 
   // disk ve halka ofsetleri
   const offCache = {};
@@ -897,7 +951,7 @@ $('bClr').onclick=()=>{ programs.length=0; render(); };
 // =====================================================================
 // ---------- Optimizasyon arayüzü ----------
 // =====================================================================
-let dxfData = null, lastOpt = null, view = null;
+let dxfData = null, lastOpt = null, view = null, stockPrev = null, showPrev = false;
 const optDefaults = { oFabsMin: 0.002, oFabsMax: 0.010, oFair: 0.012, oAirThr: 0.001, oSafe: 0.010, oChunk: 0.05, oDefRad: 0.03 };
 let optUnitMetric = null;
 const num = id => parseFloat($(id).value);
@@ -960,19 +1014,15 @@ function stockSegs() {
   if (kind === 'rect') {
     const a = [num('oDmin'), num('oDmax'), num('oZmin'), num('oZmax')];
     if (a.some(v => !isFinite(v))) throw new Error('Dikdörtgen ham parça ölçülerini girin.');
-    return [rectSegs(Math.min(a[0], a[1]), Math.max(a[0], a[1]), Math.min(a[2], a[3]), Math.max(a[2], a[3]))];
+    return { comps: [rectSegs(Math.min(a[0], a[1]), Math.max(a[0], a[1]), Math.min(a[2], a[3]), Math.max(a[2], a[3]))] };
   }
   if (!dxfData) throw new Error('Ham parça için DXF yükleyin ya da dikdörtgen ham parça seçin.');
-  return dxfComps().comps;
+  return { segs: dxfSel(), gap: Math.max(0, num('oTol') || 0) };
 }
-function dxfComps() {
-  const closed = $('oClosed').checked;
-  const segs = mapDxf(dxfData.prims.filter(p => dxfData.groups[p.layer + '|' + p.color].on), mapping(), closed);
-  return stockComponents(segs, closed, num('oTol') || 1e-4);
-}
+function dxfSel() { return mapDxf(dxfData.prims.filter(p => dxfData.groups[p.layer + '|' + p.color].on), mapping(), true); }
 function readCfg() {
   return {
-    stockComps: stockSegs(), kc: num('oKc'), mc: num('oMc'), mode: $('oMode').value, tgt: $('oTgt').value, tgtV: num('oTgtV'),
+    stock: stockSegs(), kc: num('oKc'), mc: num('oMc'), mode: $('oMode').value, tgt: $('oTgt').value, tgtV: num('oTgtV'),
     fMinF: num('oFminF'), fMaxF: num('oFmaxF'), fAbsMin: num('oFabsMin'), fAbsMax: num('oFabsMax'), fAir: num('oFair'),
     airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), split: $('oSplit').checked,
     minCh: num('oMinCh') || 0, defRad: num('oDefRad')
@@ -986,7 +1036,7 @@ function doOptimize() {
       const t0 = performance.now();
       const cfg = readCfg();
       if (cfg.tgt === 'man' && !(cfg.tgtV > 0)) throw new Error('Manuel hedef değeri girin.');
-      lastOpt = runOptimization(p.res, cfg); lastOpt.prog = p; lastOpt.cfg = cfg;
+      lastOpt = runOptimization(p.res, cfg); lastOpt.prog = p; lastOpt.cfg = cfg; showPrev = false;
       $('optSt').textContent = `Bitti (${Math.round(performance.now() - t0)} ms, ızgara ${lastOpt.grid.nr}×${lastOpt.grid.nz}, hücre ${r3(lastOpt.grid.res * 1000) / 1000} ${unitOf(p)}).`;
       $('bNc').disabled = false;
       renderOpt(); drawView(true);
@@ -1103,10 +1153,10 @@ function drawView(refit) {
   if (refit) fitView();
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, cv.width, cv.height);
-  const o = lastOpt;
+  const o = showPrev ? null : lastOpt, so = showPrev ? stockPrev : lastOpt;
   // ham parça / kaldırılan malzeme
-  if (o) {
-    const g = o.grid, lv = stockLevels(o);
+  if (so) {
+    const g = so.grid, lv = stockLevels(so);
     const k = Math.max(0, Math.min(lv.length - 1, Math.floor(Math.log2(1 / (g.res * vw.s)))));
     const L = lv[k], f = Math.pow(2, k);
     if (!L.img) {
@@ -1130,16 +1180,17 @@ function drawView(refit) {
       ctx.beginPath(); ctx.moveTo(SX(s[1]), SY(s[0])); ctx.lineTo(SX(s[3]), SY(s[2])); ctx.stroke(); });
     ctx.globalAlpha = 1;
     try {
-      const sc = dxfComps();
-      $('oDxfDiag').innerHTML = $('oClosed').checked
-        ? `Seçili katmanlarda <b>${sc.comps.length}</b> kapalı kontur ham parça olarak dolduruldu. ` + (sc.open.length ? `<span class="warn"><b>${sc.open.length}</b> açık zincir yok sayıldı (önizlemede pembe kesikli). Ham parça konturunun bir parçası açık kaldıysa toleransı artırın veya çizimde kapatın (PEDIT → Join).</span>` : 'Açık çizgi yok.')
-        : '<span class="warn">Açık çizgiler de dolguya katılıyor; ölçü / eksen çizgileri sahte malzeme oluşturabilir.</span>';
-      ctx.strokeStyle = '#e600ac'; ctx.lineWidth = 2.5; ctx.setLineDash([6, 4]);
-      sc.open.forEach(list => { ctx.beginPath(); list.forEach(s => { ctx.moveTo(SX(s[1]), SY(s[0])); ctx.lineTo(SX(s[3]), SY(s[2])); }); ctx.stroke(); });
+      const dk = mapping(), key = JSON.stringify(dk) + '|' + Object.keys(dxfData.groups).map(k => dxfData.groups[k].on ? 1 : 0).join('');
+      if (dxfData.dKey !== key) { dxfData.dKey = key; dxfData.dang = danglingSegs(dxfSel(), 1e-4); }
+      $('oDxfDiag').innerHTML = dxfData.dang.length
+        ? `Pembe kesikli: bir ucu boşta kalan <b>${dxfData.dang.length}</b> çizgi parçası (malzeme sayılmaz). Ölçü / eksen çizgisiyse sorun yok; <b>ham parça konturunun parçasıysa</b> konturda boşluk vardır, “Boşluk kapatma”yı artırın veya çizimde kapatın (PEDIT → Join). Kontrol için <b>Ham parçayı kontrol et</b>'e basın.`
+        : 'Seçili çizgilerde boşta uç yok.';
+      ctx.strokeStyle = '#e600ac'; ctx.lineWidth = 2.5; ctx.setLineDash([6, 4]); ctx.beginPath();
+      dxfData.dang.forEach(s => { ctx.moveTo(SX(s[1]), SY(s[0])); ctx.lineTo(SX(s[3]), SY(s[2])); }); ctx.stroke();
       ctx.setLineDash([]);
     } catch (e) {}
   } else if (document.querySelector('input[name=oStock]:checked').value === 'rect') {
-    try { const s = stockSegs()[0]; ctx.strokeStyle = '#555'; ctx.setLineDash([4, 3]); ctx.beginPath(); s.forEach(q => { ctx.moveTo(SX(q[1]), SY(q[0])); ctx.lineTo(SX(q[3]), SY(q[2])); }); ctx.stroke(); ctx.setLineDash([]); } catch (e) {}
+    try { const s = stockSegs().comps[0]; ctx.strokeStyle = '#555'; ctx.setLineDash([4, 3]); ctx.beginPath(); s.forEach(q => { ctx.moveTo(SX(q[1]), SY(q[0])); ctx.lineTo(SX(q[3]), SY(q[2])); }); ctx.stroke(); ctx.setLineDash([]); } catch (e) {}
   }
   // takım yolları
   const p = o ? o.prog : curProg();
@@ -1185,7 +1236,7 @@ function drawView(refit) {
 fillMats();
 $('oProg').onchange = () => { syncUnits(); drawView(true); };
 $('oDxf').onchange = e => { if (e.target.files[0]) loadDxf(e.target.files[0]); e.target.value = ''; };
-['oOri', 'oAx', 'oZ0', 'oSr', 'oSz', 'oSc', 'oClosed', 'oTol', 'oDmin', 'oDmax', 'oZmin', 'oZmax'].forEach(id => $(id).addEventListener('change', () => drawView()));
+['oOri', 'oAx', 'oZ0', 'oSr', 'oSz', 'oSc', 'oTol', 'oDmin', 'oDmax', 'oZmin', 'oZmax'].forEach(id => $(id).addEventListener('change', () => drawView()));
 document.querySelectorAll('input[name=oStock]').forEach(r => r.onchange = () => drawView());
 $('oColor').onchange = () => drawView();
 $('oTgt').onchange = () => { $('oTgtV').disabled = $('oTgt').value !== 'man'; };
@@ -1193,6 +1244,19 @@ $('oMode').onchange = () => { $('tgtU').textContent = $('oMode').value === 'F' ?
 $('bOpt').onclick = doOptimize;
 $('bNc').onclick = downloadNc;
 $('bFit').onclick = () => drawView(true);
+$('bStock').onclick = () => {
+  const p = curProg(); if (!p) { $('optWarn').innerHTML = '<div class="warn">⚠ Önce program yükleyin.</div>'; return; }
+  $('optSt').textContent = 'Ham parça hazırlanıyor…';
+  setTimeout(() => {
+    try {
+      const cfg = readCfg(); cfg.stockOnly = true;
+      stockPrev = runOptimization(p.res, cfg); stockPrev.prog = p; showPrev = true;
+      $('optWarn').innerHTML = stockPrev.warnings.map(w => `<div class="warn">⚠ ${xesc(w)}</div>`).join('');
+      $('optSt').textContent = 'Gri alan = programın gördüğü ham parça. Takım yolunun dışında kalan gri ya da içinde kalan beyaz alan varsa çizim/eşleme yanlıştır.';
+      drawView();
+    } catch (e) { $('optSt').textContent = ''; $('optWarn').innerHTML = `<div class="warn">⚠ ${xesc(e.message)}</div>`; }
+  }, 20);
+};
 optRefresh(); drawView();
 </script>
 </body>
