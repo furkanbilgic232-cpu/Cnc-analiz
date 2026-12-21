@@ -32,6 +32,20 @@
   .note { color:var(--mute); font-size:12px; margin-top:8px; }
   .empty { color:var(--mute); }
   .warn { color:#a35a00; }
+  .ogrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; }
+  fieldset { border:1px solid var(--line); border-radius:8px; padding:8px 12px 10px; margin:0; }
+  legend { font-weight:600; padding:0 4px; }
+  .f { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:4px 0; }
+  .f > span:first-child { color:var(--ink); }
+  .f input[type=number], .f input[type=text], .f select { width:120px; font:inherit; padding:3px 6px; border:1px solid var(--line); border-radius:6px; }
+  .f small { color:var(--mute); }
+  #oLayers { max-height:120px; overflow:auto; font-size:12px; margin-top:4px; }
+  #oLayers label { display:block; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:middle; }
+  #cv { width:100%; height:auto; border:1px solid var(--line); border-radius:8px; background:#fbfcfd; cursor:grab; display:block; }
+  .legend span { display:inline-block; margin-right:12px; font-size:12px; color:var(--mute); }
+  .legend i { display:inline-block; width:14px; height:4px; vertical-align:middle; margin-right:4px; border-radius:2px; }
+  code { font:12px Consolas, monospace; }
 </style>
 </head>
 <body>
@@ -66,6 +80,75 @@
       <b>Kesme süresi</b> G96'da devir = S·12/(π·Ø), G92 S ile sınırlı (G21 varsa metrik formül). G94 hareketleri yaklaşma süresi olarak ayrı verilir.
     </div>
   </div>
+
+  <div class="card" id="optCard">
+    <h2>Optimizasyon: Third Wave tarzı ilerleme (F) optimizasyonu</h2>
+    <div class="note" style="margin:0 0 10px">
+      Program, ham parça üzerinde 2B (yarıçap–Z) olarak simüle edilir. Her G95 kesme hareketi küçük parçalara bölünür; her parçada gerçek talaş derinliği (ap),
+      talaş kalınlığı, Kienzle kesme kuvveti ve güç hesaplanır. Sonra ilerleme, takım başına hedef kuvveti (veya talaş kalınlığını) sabit tutacak şekilde
+      yükseltilir/düşürülür; havada kesilen kısımlar hızlandırılır. Hedef varsayılan olarak <b>programın kendi kanıtlanmış yükünden</b> (P90) alınır.
+    </div>
+    <div class="ogrid">
+      <fieldset><legend>Program ve malzeme</legend>
+        <div class="f"><span>Program</span><select id="oProg" style="width:180px"></select></div>
+        <div class="f"><span>İş parçası malzemesi</span><select id="oMat" style="width:180px"></select></div>
+        <div class="f"><span>kc1.1 <small>(N/mm²)</small></span><input type="number" id="oKc" step="10"></div>
+        <div class="f"><span>mc <small>(Kienzle üssü)</small></span><input type="number" id="oMc" step="0.01"></div>
+        <div class="f"><span>RAD yoksa uç radyusu <small class="u">inch</small></span><input type="number" id="oDefRad" step="0.001"></div>
+        <div class="note">kc1.1 / mc katalog yaklaşık değerleridir. Hedef programın kendi yükünden alındığı için F oranlarını esas olarak <b>mc</b> belirler; mutlak kuvvet/güç yaklaşıktır.</div>
+      </fieldset>
+      <fieldset><legend>Ham parça (stok)</legend>
+        <label><input type="radio" name="oStock" value="dxf" checked> DXF çizimden (AutoCAD → Farklı kaydet → DXF)</label>
+        <div class="row" style="margin-top:4px"><input type="file" id="oDxf" accept=".dxf"></div>
+        <div id="oDxfInfo" class="note"></div>
+        <div id="oLayers"></div>
+        <div class="f"><span>Eksen yönü</span><select id="oOri" style="width:180px"><option value="v">Dikey (çizim X = yarıçap, Y = Z)</option><option value="h">Yatay (çizim X = Z, Y = yarıçap)</option></select></div>
+        <div class="f"><span>Eksen çizgisi koordinatı</span><input type="number" id="oAx" value="0" step="0.001"></div>
+        <div class="f"><span>Z0 koordinatı (çizimde)</span><input type="number" id="oZ0" value="0" step="0.001"></div>
+        <div class="f"><span>Yarıçap / Z yönü</span><span><select id="oSr" style="width:58px"><option value="1">+</option><option value="-1">−</option></select> <select id="oSz" style="width:58px"><option value="1">+</option><option value="-1">−</option></select></span></div>
+        <div class="f"><span>Ölçek</span><input type="number" id="oSc" value="1" step="0.0001"></div>
+        <label style="display:block;margin-top:6px"><input type="radio" name="oStock" value="rect"> Dikdörtgen ham parça</label>
+        <div class="f"><span>Ø min / Ø max <small class="u">inch</small></span><span><input type="number" id="oDmin" step="0.001" style="width:70px"> <input type="number" id="oDmax" step="0.001" style="width:70px"></span></div>
+        <div class="f"><span>Z min / Z max <small class="u">inch</small></span><span><input type="number" id="oZmin" step="0.001" style="width:70px"> <input type="number" id="oZmax" step="0.001" style="width:70px"></span></div>
+      </fieldset>
+      <fieldset><legend>Strateji ve sınırlar</legend>
+        <div class="f"><span>Strateji</span><select id="oMode" style="width:180px"><option value="F">Sabit kesme kuvveti</option><option value="H">Sabit talaş kalınlığı</option></select></div>
+        <div class="f"><span>Hedef (takım başına)</span><select id="oTgt" style="width:180px"><option value="p90">Programdaki P90 (önerilen)</option><option value="p75">Programdaki P75</option><option value="p50">Programdaki medyan</option><option value="max">Programdaki maksimum</option><option value="man">Manuel</option></select></div>
+        <div class="f"><span>Manuel hedef <small id="tgtU">N</small></span><input type="number" id="oTgtV" disabled></div>
+        <div class="f"><span>F çarpanı min / maks</span><span><input type="number" id="oFminF" value="0.5" step="0.05" style="width:58px"> <input type="number" id="oFmaxF" value="1.5" step="0.05" style="width:58px"></span></div>
+        <div class="f"><span>F mutlak min / maks <small class="uf">ipr</small></span><span><input type="number" id="oFabsMin" step="0.0005" style="width:70px"> <input type="number" id="oFabsMax" step="0.0005" style="width:70px"></span></div>
+        <div class="f"><span>Hava kesmesi F <small class="uf">ipr</small></span><input type="number" id="oFair" step="0.001"></div>
+        <div class="f"><span>Hava eşiği ap < <small class="u">inch</small></span><input type="number" id="oAirThr" step="0.0005"></div>
+        <div class="f"><span>Güvenlik payı <small class="u">inch</small></span><input type="number" id="oSafe" step="0.001"></div>
+        <div class="f"><span>Tezgâh güç sınırı <small>kW (0 = yok)</small></span><input type="number" id="oPmax" value="0" step="1"></div>
+        <div class="f"><span>Parça boyu <small class="u">inch</small></span><input type="number" id="oChunk" step="0.01"></div>
+        <div class="f"><span>Uzun G01 satırlarını böl</span><input type="checkbox" id="oSplit" checked></div>
+        <div class="f"><span>Min. değişiklik <small>%</small></span><input type="number" id="oMinCh" value="3" step="1"></div>
+      </fieldset>
+    </div>
+    <div class="row">
+      <button id="bOpt" disabled>Simüle et ve optimize et</button>
+      <button id="bNc" class="ghost" disabled>Optimize NC indir</button>
+      <span id="optSt" class="note"></span>
+    </div>
+    <div id="optWarn" style="margin-top:8px"></div>
+    <div class="row" style="justify-content:space-between">
+      <div class="legend"><span><i style="background:#ffc478"></i>bu op. kaldırılan</span><span><i style="background:#969eaa"></i>kalan malzeme</span><span><i style="background:#58a6ff"></i>hava kesmesi</span><span><i style="background:#8a939e"></i>yakın (F aynı)</span><span><i style="background:linear-gradient(90deg,hsl(130,80%,45%),hsl(60,80%,42%),hsl(0,80%,40%))"></i>yük düşük → yüksek</span></div>
+      <div class="f"><span>Renk</span><select id="oColor" style="width:170px"><option value="b">Yük (önce)</option><option value="a">Yük (sonra)</option><option value="f">F değişimi (yeşil ↑ / kırmızı ↓)</option></select> <button id="bFit" class="ghost">Sığdır</button></div>
+    </div>
+    <canvas id="cv" width="1240" height="620" style="margin-top:6px"></canvas>
+    <div class="note">Fare tekerleği ile yakınlaş, sürükleyerek kaydır, çift tıkla sığdır. İmleç: <span id="cvPos"></span></div>
+    <h2 style="margin-top:14px">Takım bazında sonuç</h2>
+    <div class="scroll" id="optSum"></div>
+    <h2 style="margin-top:14px">Değişen satırlar</h2>
+    <div class="scroll" id="optLines"></div>
+    <div class="note">
+      <b>Yöntem:</b> ap = kaldırılan alan / yol uzunluğu (ızgara üzerinde uç radyusu kadar disk süpürülür). κ = acos(1 − ap/rε), h = f·sinκ, b = ap/sinκ,
+      Fc = kc1.1·b·h<sup>1−mc</sup>, P = Fc·vc. Sabit kuvvet için F<sub>yeni</sub> = F·(Fc<sub>hedef</sub>/Fc)<sup>1/(1−mc)</sup>.
+      Ham parçaya güvenlik payından daha yakın olan hava hareketlerinin F'i değiştirilmez. Bir satırda birden fazla değer çıkarsa en düşük (güvenli) F kullanılır;
+      uzun G01'ler istenirse alt satırlara bölünür. <b>Çıkan programı tezgâhta denemeden önce simülasyonda (NX / VERICUT) ve tek blokta kontrol edin.</b>
+    </div>
+  </div>
 </main>
 <script>
 // ---- CNC program parser: tool / item / CHECK INSERT summary ----
@@ -79,6 +162,8 @@ function parseProgram(text, opts) {
   const st = { mode: 'G00', feedMode: 'G94', F: 0, S: 0, css: false, maxS: 0, spindle: false, X: null, Z: null, tool: null, offset: null };
   const header = [];
   let pendingRad = null, pendingMat = null;
+  const moves = [];        // every X/Z motion, for simulation / optimization
+  const lineF = {};        // line index -> F word value written on that line
 
   function newPass() {
     pass = { cutLen: 0, cutTime: 0, posLen: 0, posTime: 0, moves: 0 };
@@ -146,7 +231,7 @@ function parseProgram(text, opts) {
       if (hasG(92) || hasG(50)) st.maxS = parseFloat(words.S);
       else st.S = parseFloat(words.S);
     }
-    if ('F' in words) st.F = parseFloat(words.F);
+    if ('F' in words) { st.F = parseFloat(words.F); lineF[idx] = st.F; }
     if ('T' in words) {
       const t = words.T.replace(/^[-+]/, '').split('.')[0];
       let tool, off = null;
@@ -178,6 +263,10 @@ function parseProgram(text, opts) {
         len = aR * ang;
       }
     }
+    moves.push({ li: idx, x0: st.X, z0: st.Z, x1: nx, z1: nz, mode: st.mode, feedMode: st.feedMode, F: st.F,
+      css: st.css, S: st.S, maxS: st.maxS, spindle: st.spindle, tool: st.tool, len: len,
+      R: ('R' in words) ? parseFloat(words.R) : null, I: ('I' in words) ? parseFloat(words.I) : null, K: ('K' in words) ? parseFloat(words.K) : null,
+      inc: ('U' in words) || ('W' in words), item: st.mode !== 'G00' ? (ensureItem(lineNo), cur) : cur });
     if (len > 0 && st.mode !== 'G00') {
       ensureItem(lineNo);
       const Davg = (nx + st.X) / 2;
@@ -212,7 +301,7 @@ function parseProgram(text, opts) {
     t.checkInsert += it.checkInsert; t.cutPasses += it.cutPasses; t.cutLen += it.cutLen; t.cutTime += it.cutTime; t.posTime += it.posTime;
   });
   const toolList = Object.keys(tools).sort().map(function (k) { return tools[k]; });
-  return { items: real, tools: toolList, metric: metric, header: header };
+  return { items: real, tools: toolList, metric: metric, header: header, moves: moves, lines: lines, lineF: lineF };
 }
 if (typeof module !== 'undefined') module.exports = { parseProgram: parseProgram };
 
@@ -276,6 +365,438 @@ function buildXlsx(sheets){
   return zip(f);
 }
 
+// =====================================================================
+// ---------- Third Wave tarzı ilerleme optimizasyonu (çekirdek) ----------
+// 2B (yarıçap-Z) piksel modeli üzerinde talaş kaldırma simülasyonu,
+// Kienzle kuvvet modeli ve parça parça ilerleme (F) ayarı.
+// =====================================================================
+const MATS = {
+  'Rene 65':                      { kc: 3050, mc: 0.25 },
+  'Inconel 718 (yaşlandırılmış)': { kc: 2850, mc: 0.25 },
+  'Waspaloy':                     { kc: 2950, mc: 0.25 },
+  'Ti-6Al-4V':                    { kc: 1450, mc: 0.23 },
+  'AISI 4340 (ıslah)':            { kc: 2100, mc: 0.25 },
+  'Paslanmaz 304':                { kc: 2000, mc: 0.21 }
+};
+
+// hareket geometrisi (z, r) düzleminde; r = X/2. G03 = (z→r) yönünde pozitif dönüş
+function moveGeom(m) {
+  const z0 = m.z0, r0 = m.x0 / 2, z1 = m.z1, r1 = m.x1 / 2;
+  const dz = z1 - z0, dr = r1 - r0, c = Math.hypot(dz, dr);
+  if ((m.mode === 'G02' || m.mode === 'G03') && c > 1e-9 && (m.R || m.I != null || m.K != null)) {
+    const ccw = m.mode === 'G03';
+    let cz, cr;
+    if (m.R) {
+      const R = Math.abs(m.R), hc = c / 2, h = R > hc ? Math.sqrt(R * R - hc * hc) : 0;
+      let side = ccw ? 1 : -1; if (m.R < 0) side = -side;
+      cz = (z0 + z1) / 2 + side * h * (-dr / c); cr = (r0 + r1) / 2 + side * h * (dz / c);
+    } else { cz = z0 + (m.K || 0); cr = r0 + (m.I || 0); }
+    const R2 = Math.hypot(z0 - cz, r0 - cr);
+    const a0 = Math.atan2(r0 - cr, z0 - cz), a1 = Math.atan2(r1 - cr, z1 - cz);
+    let sw = a1 - a0;
+    if (ccw) { while (sw <= 1e-12) sw += 2 * Math.PI; } else { while (sw >= -1e-12) sw -= 2 * Math.PI; }
+    return { arc: true, len: R2 * Math.abs(sw), at: t => [cz + R2 * Math.cos(a0 + sw * t), cr + R2 * Math.sin(a0 + sw * t)] };
+  }
+  return { arc: false, len: c, at: t => [z0 + dz * t, r0 + dr * t] };
+}
+function rpmOf(m, D, metric) {
+  if (!m.css) return m.S;
+  const d = Math.abs(D);
+  if (d < 1e-6) return m.maxS || m.S;
+  let r = metric ? (m.S * 1000) / (Math.PI * d) : (m.S * 12) / (Math.PI * d);
+  if (m.maxS > 0) r = Math.min(r, m.maxS);
+  return r;
+}
+
+// ---------- ızgara ve ham parça doldurma (çift-tek kuralı, tarama satırı) ----------
+function fillSegments(g, segs) {
+  const xs = []; for (let j = 0; j < g.nz; j++) xs.push([]);
+  segs.forEach(s => {
+    const za = s[0], ra = s[1], zb = s[2], rb = s[3];
+    if (za === zb) return;
+    const zlo = Math.min(za, zb), zhi = Math.max(za, zb);
+    const j0 = Math.max(0, Math.ceil((zlo - g.z0) / g.res - 0.5));
+    const j1 = Math.min(g.nz - 1, Math.ceil((zhi - g.z0) / g.res - 0.5) - 1);
+    for (let j = j0; j <= j1; j++) { const zc = g.z0 + (j + 0.5) * g.res; xs[j].push(ra + (rb - ra) * (zc - za) / (zb - za)); }
+  });
+  for (let j = 0; j < g.nz; j++) {
+    const x = xs[j]; if (x.length < 2) continue;
+    x.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < x.length; k += 2) {
+      const i0 = Math.max(0, Math.ceil((x[k] - g.r0) / g.res - 0.5));
+      const i1 = Math.min(g.nr - 1, Math.ceil((x[k + 1] - g.r0) / g.res - 0.5) - 1);
+      for (let i = i0; i <= i1; i++) g.a[j * g.nr + i] = 1;
+    }
+  }
+}
+function rectSegs(Dmin, Dmax, zmin, zmax) {
+  const a = Dmin / 2, b = Dmax / 2;
+  return [[zmin, a, zmin, b], [zmin, b, zmax, b], [zmax, b, zmax, a], [zmax, a, zmin, a]];
+}
+
+// ---------- DXF (ASCII) okuyucu: LINE, ARC, CIRCLE, LWPOLYLINE, POLYLINE, SPLINE, ELLIPSE, INSERT ----------
+function parseDxf(text) {
+  const L = text.split(/\r?\n/), P = [];
+  for (let i = 0; i + 1 < L.length; i += 2) P.push([parseInt(L[i], 10), L[i + 1].trim()]);
+  const layerColor = {}, blocks = {}, entities = [];
+  let sec = null, i = 0;
+  function readEnt() { // P[i] is (0,TYPE)
+    const e = { type: P[i][1], c: [] }; i++;
+    while (i < P.length && P[i][0] !== 0) { e.c.push(P[i]); i++; }
+    return e;
+  }
+  let curBlock = null;
+  while (i < P.length) {
+    const [code, val] = P[i];
+    if (code === 0 && val === 'SECTION') { i++; sec = P[i] && P[i][0] === 2 ? P[i][1] : null; i++; continue; }
+    if (code === 0 && val === 'ENDSEC') { sec = null; i++; continue; }
+    if (code === 0 && val === 'EOF') break;
+    if (code !== 0) { i++; continue; }
+    const e = readEnt();
+    if (sec === 'TABLES' && e.type === 'LAYER') {
+      const nm = e.c.find(p => p[0] === 2), col = e.c.find(p => p[0] === 62);
+      if (nm) layerColor[nm[1]] = col ? parseInt(col[1], 10) : 7;
+    } else if (sec === 'BLOCKS') {
+      if (e.type === 'BLOCK') {
+        const g = k => { const p = e.c.find(q => q[0] === k); return p ? p[1] : null; };
+        curBlock = { name: g(2), bx: parseFloat(g(10) || 0), by: parseFloat(g(20) || 0), ents: [] };
+        blocks[curBlock.name] = curBlock;
+      } else if (e.type === 'ENDBLK') curBlock = null;
+      else if (curBlock) curBlock.ents.push(e);
+    } else if (sec === 'ENTITIES') entities.push(e);
+  }
+  // group POLYLINE + VERTEX ... SEQEND
+  function groupPoly(list) {
+    const out = [];
+    for (let k = 0; k < list.length; k++) {
+      const e = list[k];
+      if (e.type === 'POLYLINE') { e.verts = []; k++; while (k < list.length && list[k].type === 'VERTEX') { e.verts.push(list[k]); k++; } out.push(e); if (k < list.length && list[k].type !== 'SEQEND') k--; }
+      else out.push(e);
+    }
+    return out;
+  }
+  Object.values(blocks).forEach(b => { b.ents = groupPoly(b.ents); });
+  const ents = groupPoly(entities);
+
+  const prims = []; // {layer, color, pts:[[x,y],...]}
+  const TOL = 0.0005;
+  function arcPts(cx, cy, R, a0, sw) {
+    const n = Math.min(720, Math.max(8, Math.ceil(Math.abs(sw) / (2 * Math.acos(Math.max(-1, 1 - TOL / Math.max(R, 1e-9)))))));
+    const p = []; for (let k = 0; k <= n; k++) { const a = a0 + sw * k / n; p.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]); }
+    return p;
+  }
+  function bulgePts(p1, p2, b) {
+    if (!b) return [p2];
+    const th = 4 * Math.atan(b), dx = p2[0] - p1[0], dy = p2[1] - p1[1], c = Math.hypot(dx, dy);
+    if (c < 1e-12) return [p2];
+    const h = (c / 2) / Math.tan(th / 2), mx = (p1[0] + p2[0]) / 2, my = (p1[1] + p2[1]) / 2;
+    const cx = mx + h * (-dy / c), cy = my + h * (dx / c), R = Math.hypot(p1[0] - cx, p1[1] - cy);
+    return arcPts(cx, cy, R, Math.atan2(p1[1] - cy, p1[0] - cx), th).slice(1);
+  }
+  function emit(e, T, inhLayer, inhColor, depth) {
+    const g = k => { const p = e.c.find(q => q[0] === k); return p ? p[1] : null; };
+    const gf = (k, d) => { const v = g(k); return v == null ? d : parseFloat(v); };
+    let layer = g(8) || '0'; if (layer === '0' && inhLayer) layer = inhLayer;
+    let color = g(62) != null ? parseInt(g(62), 10) : 256;
+    if (color === 0 && inhColor != null) color = inhColor;
+    if (color === 256) color = layerColor[layer] != null ? layerColor[layer] : 7;
+    if (color < 0) return; // kapalı katman
+    const push = (pts, closed) => { if (pts.length < 2) return; if (closed) pts.push(pts[0]); prims.push({ layer, color: Math.abs(color), pts: pts.map(T) }); };
+    switch (e.type) {
+      case 'LINE': push([[gf(10, 0), gf(20, 0)], [gf(11, 0), gf(21, 0)]]); break;
+      case 'ARC': { let a0 = gf(50, 0) * Math.PI / 180, a1 = gf(51, 360) * Math.PI / 180, sw = a1 - a0; while (sw <= 0) sw += 2 * Math.PI; push(arcPts(gf(10, 0), gf(20, 0), gf(40, 0), a0, sw)); break; }
+      case 'CIRCLE': push(arcPts(gf(10, 0), gf(20, 0), gf(40, 0), 0, 2 * Math.PI)); break;
+      case 'ELLIPSE': {
+        const cx = gf(10, 0), cy = gf(20, 0), mx = gf(11, 1), my = gf(21, 0), ra = gf(40, 1), t0 = gf(41, 0); let t1 = gf(42, 2 * Math.PI);
+        while (t1 <= t0) t1 += 2 * Math.PI;
+        const n = 180, pts = [];
+        for (let k = 0; k <= n; k++) { const t = t0 + (t1 - t0) * k / n; pts.push([cx + mx * Math.cos(t) - my * ra * Math.sin(t), cy + my * Math.cos(t) + mx * ra * Math.sin(t)]); }
+        push(pts); break;
+      }
+      case 'LWPOLYLINE': {
+        const closed = (gf(70, 0) & 1) === 1, V = [];
+        e.c.forEach(p => { if (p[0] === 10) V.push({ x: parseFloat(p[1]), y: 0, b: 0 }); else if (p[0] === 20 && V.length) V[V.length - 1].y = parseFloat(p[1]); else if (p[0] === 42 && V.length) V[V.length - 1].b = parseFloat(p[1]); });
+        polyFromVerts(V, closed); break;
+      }
+      case 'POLYLINE': {
+        const closed = (gf(70, 0) & 1) === 1;
+        const V = (e.verts || []).map(v => { const vg = k => { const p = v.c.find(q => q[0] === k); return p ? parseFloat(p[1]) : 0; }; return { x: vg(10), y: vg(20), b: vg(42) }; });
+        polyFromVerts(V, closed); break;
+      }
+      case 'SPLINE': {
+        const fit = [], ctl = []; let lastX = null;
+        e.c.forEach(p => { if (p[0] === 11) lastX = ['f', parseFloat(p[1])]; else if (p[0] === 21 && lastX && lastX[0] === 'f') fit.push([lastX[1], parseFloat(p[1])]); else if (p[0] === 10) lastX = ['c', parseFloat(p[1])]; else if (p[0] === 20 && lastX && lastX[0] === 'c') ctl.push([lastX[1], parseFloat(p[1])]); });
+        push(fit.length >= 2 ? fit : ctl, (gf(70, 0) & 1) === 1); warnSpline++; break;
+      }
+      case 'INSERT': {
+        const b = blocks[g(2)]; if (!b || depth > 5) break;
+        const px = gf(10, 0), py = gf(20, 0), sx = gf(41, 1), sy = gf(42, sx), rot = gf(50, 0) * Math.PI / 180, cr = Math.cos(rot), sr = Math.sin(rot);
+        const T2 = p => { const x = (p[0] - b.bx) * sx, y = (p[1] - b.by) * sy; return T([px + x * cr - y * sr, py + x * sr + y * cr]); };
+        b.ents.forEach(be => emit(be, T2, layer, color, depth + 1)); break;
+      }
+    }
+    function polyFromVerts(V, closed) {
+      if (V.length < 2) return;
+      const pts = [[V[0].x, V[0].y]];
+      const n = closed ? V.length : V.length - 1;
+      for (let k = 0; k < n; k++) { const a = V[k], b2 = V[(k + 1) % V.length]; bulgePts([a.x, a.y], [b2.x, b2.y], a.b).forEach(p => pts.push(p)); }
+      push(pts, false);
+    }
+  }
+  let warnSpline = 0;
+  ents.forEach(e => emit(e, p => p, null, null, 0));
+  return { prims, splines: warnSpline };
+}
+// çizim koordinatlarını (z, r) düzlemine eşle
+function mapDxf(prims, mp) {
+  const segs = [];
+  prims.forEach(p => {
+    const q = p.pts.map(([x, y]) => mp.ori === 'v'
+      ? [mp.sZ * (y - mp.zero) * mp.sc, mp.sR * (x - mp.axis) * mp.sc]
+      : [mp.sZ * (x - mp.zero) * mp.sc, mp.sR * (y - mp.axis) * mp.sc]);
+    for (let k = 0; k + 1 < q.length; k++) {
+      if (Math.abs(q[k][1]) < 1e-4 && Math.abs(q[k + 1][1]) < 1e-4) continue; // eksen çizgisi
+      segs.push([q[k][0], q[k][1], q[k + 1][0], q[k + 1][1], p]);
+    }
+  });
+  return segs;
+}
+
+function wPercentile(arr, p) { // arr: [{v, w}]
+  if (!arr.length) return 0;
+  const a = arr.slice().sort((x, y) => x.v - y.v), tot = a.reduce((s, x) => s + x.w, 0);
+  let c = 0; for (const x of a) { c += x.w; if (c >= p * tot) return x.v; }
+  return a[a.length - 1].v;
+}
+function fmtNum(v, dec) {
+  let s = (Math.round(v * Math.pow(10, dec)) / Math.pow(10, dec)).toFixed(dec);
+  if (s.indexOf('.') >= 0) s = s.replace(/0+$/, '');
+  s = s.replace(/^(-?)0\./, '$1.');
+  if (s === '.' || s === '-.') s = '0.';
+  return s;
+}
+
+// ---------- ana simülasyon + optimizasyon ----------
+// cfg: { stockSegs, kc, mc, mode:'F'|'H', tgt:'p90'|'p75'|'p50'|'max'|'man', tgtV, fMinF, fMaxF, fAbsMin, fAbsMax, fAir,
+//        airThr, safety, pMax, chunk, split, minCh, defRad }   (uzunluklar program biriminde)
+function runOptimization(res0, cfg) {
+  const metric = res0.metric, k2mm = metric ? 1 : 25.4, U = metric ? 25.4 : 1;
+  const moves = res0.moves.filter(m => m.len > 1e-9);
+  const isCut = m => m.mode !== 'G00' && m.feedMode === 'G95' && m.spindle;
+  const isPos = m => m.mode !== 'G00' && m.feedMode === 'G94';
+  moves.forEach(m => { m.g = moveGeom(m); });
+  const cuts = moves.filter(isCut);
+  if (!cuts.length) throw new Error('Programda iş mili dönerken G95 ile kesme hareketi bulunamadı.');
+  const warnings = [];
+  const radOf = m => (m.item && m.item.radius != null) ? m.item.radius : cfg.defRad;
+  if (cuts.some(m => !(m.item && m.item.radius != null))) warnings.push(`Bazı itemlerde RAD mesajı yok; uç radyusu ${cfg.defRad} kabul edildi.`);
+
+  // alan ve çözünürlük
+  let bb = { r0: 1e9, r1: -1e9, z0: 1e9, z1: -1e9 }, maxRad = 0, minRad = 1e9;
+  cuts.forEach(m => {
+    const R = radOf(m); maxRad = Math.max(maxRad, R); minRad = Math.min(minRad, R);
+    const n = m.g.arc ? 24 : 1;
+    for (let q = 0; q <= n; q++) { const [z, r] = m.g.at(q / n); bb.r0 = Math.min(bb.r0, r); bb.r1 = Math.max(bb.r1, r); bb.z0 = Math.min(bb.z0, z); bb.z1 = Math.max(bb.z1, z); }
+  });
+  const mg = maxRad + cfg.safety + 0.1 * U;
+  bb = { r0: bb.r0 - mg, r1: bb.r1 + mg, z0: bb.z0 - mg, z1: bb.z1 + mg };
+  let res = Math.max(0.0008 * U, minRad / 25);
+  while (((bb.r1 - bb.r0) / res) * ((bb.z1 - bb.z0) / res) > 6e6) res *= 1.15;
+  const g = { r0: bb.r0, z0: bb.z0, res, nr: Math.ceil((bb.r1 - bb.r0) / res), nz: Math.ceil((bb.z1 - bb.z0) / res) };
+  g.a = new Uint8Array(g.nr * g.nz);
+  fillSegments(g, cfg.stockSegs);
+  const init = g.a.slice();
+  let stockCells = 0; for (let q = 0; q < init.length; q++) stockCells += init[q];
+  if (!stockCells) warnings.push('Ham parça kesme bölgesiyle hiç kesişmiyor: eşleme (eksen / Z0 / yön) ayarlarını kontrol edin.');
+
+  // disk ve halka ofsetleri
+  const offCache = {};
+  function offsets(R) {
+    const key = R + '|' + cfg.safety; if (offCache[key]) return offCache[key];
+    const Rc = R / res, Sc = (R + cfg.safety) / res, n = Math.ceil(Sc), disc = [], ann = [];
+    for (let dj = -n; dj <= n; dj++) for (let di = -n; di <= n; di++) {
+      const d2 = di * di + dj * dj;
+      if (d2 <= Rc * Rc) disc.push(dj * g.nr + di); else if (d2 <= Sc * Sc) ann.push(dj * g.nr + di);
+    }
+    return (offCache[key] = { disc: Int32Array.from(disc), ann: Int32Array.from(ann), n });
+  }
+
+  const chunks = [];
+  let posHits = [];
+  moves.forEach(m => {
+    const cut = isCut(m), pos = isPos(m);
+    if (!cut && !pos) return;
+    const R = cut ? radOf(m) : (m.item && m.item.radius != null ? m.item.radius : cfg.defRad);
+    const O = offsets(R), a = g.a;
+    const nS = Math.max(1, Math.ceil(m.g.len / (res * 0.7)));
+    if (cut) {
+      const nCh = Math.max(1, Math.round(m.g.len / cfg.chunk));
+      m.chunks = [];
+      for (let q = 0; q < nCh; q++) {
+        const [za, ra] = m.g.at(q / nCh), [zb, rb] = m.g.at((q + 1) / nCh);
+        const c = { m, q, nCh, len: m.g.len / nCh, cells: 0, near: false, za, ra, zb, rb, R };
+        m.chunks.push(c); chunks.push(c);
+      }
+    }
+    let maxHit = 0;
+    for (let s = 0; s <= nS; s++) {
+      const t = s / nS, [z, r] = m.g.at(t);
+      const ci = Math.floor((r - g.r0) / res), cj = Math.floor((z - g.z0) / res);
+      if (ci - O.n < 0 || ci + O.n >= g.nr || cj - O.n < 0 || cj + O.n >= g.nz) continue;
+      const base = cj * g.nr + ci;
+      if (cut) {
+        const c = m.chunks[Math.min(m.chunks.length - 1, Math.floor(t * m.chunks.length))];
+        let cnt = 0;
+        for (let q = 0; q < O.disc.length; q++) { const id = base + O.disc[q]; if (a[id]) { a[id] = 0; cnt++; } }
+        c.cells += cnt;
+        if (!c.near) { for (let q = 0; q < O.ann.length; q++) if (a[base + O.ann[q]]) { c.near = true; break; } if (cnt) c.near = true; }
+      } else {
+        let cnt = 0; for (let q = 0; q < O.disc.length; q++) if (a[base + O.disc[q]]) cnt++;
+        maxHit = Math.max(maxHit, cnt / O.disc.length);
+      }
+    }
+    if (pos && maxHit > 0.05) posHits.push(m);
+  });
+  if (posHits.length) warnings.push(`${posHits.length} adet G94 yaklaşma hareketi ham parçanın içinden geçiyor (ör. satır ${posHits.slice(0, 5).map(m => m.li + 1).join(', ')}). Ham parça hizalaması veya ölçüsü yanlış olabilir.`);
+
+  // parça (chunk) metrikleri
+  const kc = cfg.kc, mc = cfg.mc;
+  function force(apU, fU, R) { // program birimleri -> N
+    const ap = apU * k2mm, f = fU * k2mm, re = R * k2mm;
+    const kap = ap >= re ? Math.PI / 2 : Math.acos(1 - ap / re), sk = Math.max(Math.sin(kap), 0.05);
+    const h = Math.max(f * sk, 0.005), b = ap / sk;
+    return { Fc: kc * b * Math.pow(h, 1 - mc), h: h / k2mm, kap };
+  }
+  let sat = 0;
+  chunks.forEach(c => {
+    const m = c.m;
+    c.ap = Math.min(2 * c.R, c.cells * res * res / c.len);
+    if (c.ap >= 1.9 * c.R) sat += c.len;
+    const rm = (c.ra + c.rb) / 2;
+    c.D = 2 * rm; c.n = rpmOf(m, c.D, metric);
+    c.vc = Math.PI * c.D * k2mm * c.n / 1000; // m/dk
+    c.f0 = m.F;
+    c.cls = c.ap > cfg.airThr ? 'cut' : (c.near ? 'near' : 'air');
+    if (c.cls === 'cut') { const F = force(c.ap, c.f0, c.R); c.Fc0 = F.Fc; c.h0 = F.h; c.P0 = F.Fc * c.vc / 60000; }
+    else { c.Fc0 = 0; c.h0 = 0; c.P0 = 0; }
+    c.t0 = (c.f0 > 0 && c.n > 0) ? c.len / (c.f0 * c.n) : 0;
+  });
+  const cutLenTot = chunks.filter(c => c.cls === 'cut').reduce((s, c) => s + c.len, 0);
+  if (cutLenTot > 0 && sat / cutLenTot > 0.5) warnings.push('Kesme yolunun yarısından fazlasında uç tam gömülü görünüyor (ap ≥ 2·radyus). Ham parça fazla büyük ya da hizası kaymış olabilir.');
+
+  // takım başına hedef
+  const keyOf = c => 'T' + (c.m.tool || '?') + ' R' + c.R;
+  const groups = {};
+  chunks.forEach(c => { const k = keyOf(c); (groups[k] = groups[k] || { key: k, tool: c.m.tool || '?', R: c.R, ch: [] }).ch.push(c); });
+  const pct = { p50: 0.5, p75: 0.75, p90: 0.9, max: 1 };
+  Object.values(groups).forEach(G => {
+    const cutc = G.ch.filter(c => c.cls === 'cut');
+    if (cfg.tgt === 'man') G.target = cfg.tgtV;
+    else G.target = wPercentile(cutc.map(c => ({ v: cfg.mode === 'F' ? c.Fc0 : c.h0, w: c.len })), pct[cfg.tgt]);
+  });
+
+  // yeni ilerleme
+  const e = 1 / (1 - mc);
+  chunks.forEach(c => {
+    const f = c.f0, G = groups[keyOf(c)];
+    let fn;
+    if (c.cls === 'air') fn = Math.max(f, cfg.fAir);
+    else if (c.cls === 'near') fn = f;
+    else {
+      fn = cfg.mode === 'F' ? f * Math.pow(G.target / c.Fc0, e) : f * (G.target / c.h0);
+      if (cfg.pMax > 0 && c.P0 > 0) fn = Math.min(fn, f * Math.pow(cfg.pMax / c.P0, e));
+      let lo = Math.max(cfg.fMinF * f, cfg.fAbsMin), hi = Math.min(cfg.fMaxF * f, cfg.fAbsMax);
+      if (hi < lo) hi = lo;
+      fn = Math.min(hi, Math.max(lo, fn));
+    }
+    c.f1 = fn;
+  });
+
+  // satır planları
+  const fDec = metric ? 3 : 4, xDec = metric ? 3 : 4, fq = Math.pow(10, fDec);
+  const roundF = f => Math.round(f * fq) / fq;
+  const plans = {};
+  cuts.forEach(m => {
+    const ch = m.chunks; if (!ch || !ch.length) return;
+    const canSplit = cfg.split && m.mode === 'G01' && !m.inc && ch.length >= 2;
+    let segs = [];
+    if (canSplit) {
+      let cur = null;
+      ch.forEach(c => {
+        if (cur && Math.max(cur.max, c.f1) / Math.min(cur.min, c.f1) <= 1.15) { cur.list.push(c); cur.min = Math.min(cur.min, c.f1); cur.max = Math.max(cur.max, c.f1); }
+        else { cur = { list: [c], min: c.f1, max: c.f1 }; segs.push(cur); }
+      });
+      // çok kısa parçaları komşuya kat
+      for (let k = 0; k < segs.length && segs.length > 1; k++) {
+        const L = segs[k].list.reduce((s, c) => s + c.len, 0);
+        if (L < 0.6 * cfg.chunk) {
+          const nb = k > 0 ? segs[k - 1] : segs[k + 1];
+          nb.list = k > 0 ? nb.list.concat(segs[k].list) : segs[k].list.concat(nb.list);
+          nb.min = Math.min(nb.min, segs[k].min); nb.max = Math.max(nb.max, segs[k].max);
+          segs.splice(k, 1); k--;
+        }
+      }
+    } else segs = [{ list: ch, min: Math.min.apply(null, ch.map(c => c.f1)) }];
+    segs.forEach(s => {
+      let f = roundF(s.min);
+      if (Math.abs(f - m.F) / m.F < cfg.minCh / 100) f = m.F;
+      s.f = f; s.list.forEach(c => { c.f1r = f; c.t1 = (f > 0 && c.n > 0) ? c.len / (f * c.n) : 0; if (c.cls === 'cut') { c.Fc1 = force(c.ap, f, c.R).Fc; c.P1 = c.Fc1 * c.vc / 60000; } else { c.Fc1 = 0; c.P1 = 0; } });
+      const last = s.list[s.list.length - 1], [z, r] = m.g.at((last.q + 1) / last.nCh);
+      s.x = 2 * r; s.z = z;
+    });
+    if (segs.length > 1 || segs[0].f !== m.F) plans[m.li] = { m, segs };
+  });
+
+  // NC çıktısı (modal F takibiyle)
+  const lines = res0.lines, out = [], moveByLine = {};
+  res0.moves.forEach(m => { moveByLine[m.li] = m; });
+  let outF = null, origF = null;
+  const changed = [];
+  const setF = (raw, f) => {
+    const ci = raw.search(/[(;]/), code = ci >= 0 ? raw.slice(0, ci) : raw, rest = ci >= 0 ? raw.slice(ci) : '';
+    const fs = 'F' + fmtNum(f, fDec);
+    if (/F\s*[-+]?(?:\d+\.?\d*|\.\d+)/i.test(code)) return code.replace(/F\s*[-+]?(?:\d+\.?\d*|\.\d+)/i, fs) + rest;
+    return code.replace(/\s+$/, '') + ' ' + fs + (rest ? ' ' + rest : '');
+  };
+  const same = (a, b) => a != null && b != null && Math.abs(a - b) < 1e-9;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const raw = lines[idx];
+    if (res0.lineF[idx] != null) origF = res0.lineF[idx];
+    const m = moveByLine[idx];
+    const feedMove = m && m.mode !== 'G00' && m.len > 1e-9;
+    if (!feedMove) { out.push(raw); if (res0.lineF[idx] != null) outF = res0.lineF[idx]; continue; }
+    const pl = plans[idx];
+    if (!pl) {
+      if (!same(origF, outF) && origF != null) { out.push(setF(raw, origF)); outF = origF; if (res0.lineF[idx] == null) changed.push({ idx, m, orig: raw, out: [out[out.length - 1]], modal: true }); }
+      else { out.push(raw); if (res0.lineF[idx] != null) outF = res0.lineF[idx]; }
+      continue;
+    }
+    const newLines = [];
+    pl.segs.forEach((s, k) => {
+      const lastSeg = k === pl.segs.length - 1;
+      if (!lastSeg) {
+        let t = `${m.mode === 'G01' ? 'G01' : m.mode} X${fmtNum(s.x, xDec)} Z${fmtNum(s.z, xDec)}`;
+        if (!same(s.f, outF)) { t += ' F' + fmtNum(s.f, fDec); outF = s.f; }
+        newLines.push(t);
+      } else {
+        let t = raw;
+        if (!same(s.f, outF) || res0.lineF[idx] != null) { t = setF(raw, s.f); outF = s.f; }
+        newLines.push(t);
+      }
+    });
+    newLines.forEach(t => out.push(t));
+    changed.push({ idx, m, orig: raw, out: newLines, plan: pl });
+  }
+
+  // özet
+  const sum = Object.values(groups).map(G => {
+    const o = { key: G.key, tool: G.tool, R: G.R, target: G.target, len: 0, air: 0, near: 0, t0: 0, t1: 0, Fmax0: 0, Fmax1: 0, Pmax0: 0, Pmax1: 0 };
+    G.ch.forEach(c => { o.len += c.len; if (c.cls === 'air') o.air += c.len; if (c.cls === 'near') o.near += c.len; o.t0 += c.t0; o.t1 += c.t1; o.Fmax0 = Math.max(o.Fmax0, c.Fc0); o.Fmax1 = Math.max(o.Fmax1, c.Fc1); o.Pmax0 = Math.max(o.Pmax0, c.P0); o.Pmax1 = Math.max(o.Pmax1, c.P1); });
+    return o;
+  }).sort((a, b) => a.key.localeCompare(b.key));
+  return { metric, grid: g, init, chunks, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), changed, plans, fDec };
+}
+
 // ---------- app ----------
 const programs = []; // {file, res}
 const $ = id => document.getElementById(id);
@@ -307,6 +828,7 @@ function toolSummary(){
 function render(){
   const u=unit();
   $('bXls').disabled = programs.length===0;
+  if (typeof optRefresh === 'function') optRefresh();
   $('st').innerHTML = programs.length ? `${programs.length} program yüklendi: ` + programs.map(p=>`<span class="file">${xesc(p.prog)}</span>`).join(', ') : '';
   if(!programs.length){ $('tTools').innerHTML='<span class="empty">Henüz program yüklenmedi.</span>'; $('tItems').innerHTML='<span class="empty">—</span>'; return; }
   const ts=toolSummary();
@@ -325,7 +847,9 @@ function exportXlsx(){
   ts.forEach(t=>s1.push(['T'+t.tool, t.radii.join(', '), t.mats.join(', '), t.offsets.join(', '), t.items.length, t.items.join(', '), t.progs.join(', '), t.ci, t.passes, r3(t.len), r2(t.time), r2(t.pos)]));
   const s2=[['Program','Dosya','Item','Açıklama','Takım','Offset','Radyus','Malzeme','CHECK INSERT','Kesme geçişi','Geçiş başına yol',`Kesme yolu (${u})`,'Kesme süresi (dk)','Yaklaşma G94 (dk)','Başlangıç satırı']];
   allItems().forEach(({p,it})=>s2.push([p.prog,p.file,it.item,it.desc,'T'+(it.tool||'?'),it.offset||'',it.radius,it.material,it.checkInsert,it.cutPasses,it.passes.filter(q=>q.cutLen>0).map(q=>r3(q.cutLen)).join(' / '),r3(it.cutLen),r2(it.cutTime),r2(it.posTime),it.startLine]));
-  const blob=buildXlsx([{name:'Takım Özeti',rows:s1,widths:[9,14,12,12,11,22,24,13,13,15,16,17]},{name:'Item Detayı',rows:s2,widths:[24,22,8,22,8,8,9,11,13,13,24,15,16,17,14]}]);
+  const sheets=[{name:'Takım Özeti',rows:s1,widths:[9,14,12,12,11,22,24,13,13,15,16,17]},{name:'Item Detayı',rows:s2,widths:[24,22,8,22,8,8,9,11,13,13,24,15,16,17,14]}];
+  const os = optSheet(); if (os) sheets.push(os);
+  const blob=buildXlsx(sheets);
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download = (programs.length===1 ? programs[0].prog.replace(/[^\w.-]+/g,'_') : 'CNC_Takim_Analizi') + '_takim_analizi.xlsx';
   document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},500);
@@ -340,6 +864,243 @@ dz.addEventListener('drop',e=>readFiles(e.dataTransfer.files));
 $('bPaste').onclick=()=>{ const t=$('ta').value.trim(); if(t){ addProgram('Yapıştırılan '+(programs.length+1), t); $('ta').value=''; } };
 $('bXls').onclick=exportXlsx;
 $('bClr').onclick=()=>{ programs.length=0; render(); };
+// =====================================================================
+// ---------- Optimizasyon arayüzü ----------
+// =====================================================================
+let dxfData = null, lastOpt = null, view = null;
+const optDefaults = { oFabsMin: 0.002, oFabsMax: 0.010, oFair: 0.012, oAirThr: 0.001, oSafe: 0.010, oChunk: 0.05, oDefRad: 0.03 };
+let optUnitMetric = null;
+const num = id => parseFloat($(id).value);
+function optRefresh() {
+  const sel = $('oProg'), prev = sel.value;
+  sel.innerHTML = programs.map((p, i) => `<option value="${i}">${xesc(p.prog)} (${xesc(p.file)})</option>`).join('');
+  if (prev !== '' && +prev < programs.length) sel.value = prev;
+  $('bOpt').disabled = programs.length === 0;
+  if (!programs.length) { lastOpt = null; $('bNc').disabled = true; $('optSum').innerHTML = ''; $('optLines').innerHTML = ''; $('optWarn').innerHTML = ''; }
+  syncUnits();
+  if (!lastOpt) drawView(true);
+}
+function curProg() { const i = +$('oProg').value; return programs[i] || null; }
+function syncUnits() {
+  const p = curProg(), met = !!(p && p.res.metric);
+  document.querySelectorAll('.u').forEach(e => { e.textContent = met ? 'mm' : 'inch'; });
+  document.querySelectorAll('.uf').forEach(e => { e.textContent = met ? 'mm/dev' : 'ipr'; });
+  if (optUnitMetric === met) return;
+  const k = met ? 25.4 : 1;
+  Object.keys(optDefaults).forEach(id => { $(id).value = +(optDefaults[id] * k).toFixed(4); });
+  optUnitMetric = met;
+}
+function fillMats() {
+  $('oMat').innerHTML = Object.keys(MATS).map(n => `<option>${xesc(n)}</option>`).join('') + '<option value="">Özel…</option>';
+  const set = () => { const m = MATS[$('oMat').value]; if (m) { $('oKc').value = m.kc; $('oMc').value = m.mc; } };
+  $('oMat').onchange = set; set();
+}
+const ACI = { 1: '#e00', 2: '#cc0', 3: '#0a0', 4: '#0aa', 5: '#22d', 6: '#c0c', 7: '#222', 8: '#888', 9: '#bbb' };
+const aciCol = c => ACI[c] || '#666';
+function loadDxf(file) {
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const txt = r.result;
+      if (/^AutoCAD Binary DXF/.test(txt)) throw new Error('İkili (binary) DXF desteklenmiyor; AutoCAD’de ASCII DXF olarak kaydedin.');
+      const d = parseDxf(txt);
+      if (!d.prims.length) throw new Error('DXF içinde çizgi / yay / polyline bulunamadı.');
+      const groups = {};
+      d.prims.forEach(p => { const k = p.layer + '|' + p.color; (groups[k] = groups[k] || { layer: p.layer, color: p.color, n: 0, on: true }).n++; });
+      let x0 = 1e18, x1 = -1e18, y0 = 1e18, y1 = -1e18;
+      d.prims.forEach(p => p.pts.forEach(([x, y]) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }));
+      dxfData = { name: file.name, prims: d.prims, groups, ext: [x0, y0, x1, y1], splines: d.splines };
+      renderLayers();
+      $('oDxfInfo').innerHTML = `<b>${xesc(file.name)}</b>: ${d.prims.length} öğe. Çizim sınırları X ${r3(x0)} … ${r3(x1)}, Y ${r3(y0)} … ${r3(y1)}` + (d.splines ? `<br><span class="warn">${d.splines} SPLINE yaklaşık (nokta poligonu) alındı.</span>` : '');
+      document.querySelector('input[name=oStock][value=dxf]').checked = true;
+      drawView(true);
+    } catch (e) { $('oDxfInfo').innerHTML = `<span class="warn">${xesc(e.message)}</span>`; }
+  };
+  r.readAsText(file);
+}
+function renderLayers() {
+  if (!dxfData) { $('oLayers').innerHTML = ''; return; }
+  $('oLayers').innerHTML = Object.keys(dxfData.groups).sort().map(k => { const g = dxfData.groups[k];
+    return `<label><input type="checkbox" data-k="${xesc(k)}" ${g.on ? 'checked' : ''}> <span class="sw" style="background:${aciCol(g.color)}"></span>${xesc(g.layer)} / renk ${g.color} (${g.n})</label>`; }).join('');
+  $('oLayers').querySelectorAll('input').forEach(cb => cb.onchange = () => { dxfData.groups[cb.dataset.k].on = cb.checked; drawView(); });
+}
+function mapping() { return { ori: $('oOri').value, axis: num('oAx') || 0, zero: num('oZ0') || 0, sR: +$('oSr').value, sZ: +$('oSz').value, sc: num('oSc') || 1 }; }
+function stockSegs() {
+  const kind = document.querySelector('input[name=oStock]:checked').value;
+  if (kind === 'rect') {
+    const a = [num('oDmin'), num('oDmax'), num('oZmin'), num('oZmax')];
+    if (a.some(v => !isFinite(v))) throw new Error('Dikdörtgen ham parça ölçülerini girin.');
+    return rectSegs(Math.min(a[0], a[1]), Math.max(a[0], a[1]), Math.min(a[2], a[3]), Math.max(a[2], a[3]));
+  }
+  if (!dxfData) throw new Error('Ham parça için DXF yükleyin ya da dikdörtgen ham parça seçin.');
+  return mapDxf(dxfData.prims.filter(p => dxfData.groups[p.layer + '|' + p.color].on), mapping());
+}
+function readCfg() {
+  return {
+    stockSegs: stockSegs(), kc: num('oKc'), mc: num('oMc'), mode: $('oMode').value, tgt: $('oTgt').value, tgtV: num('oTgtV'),
+    fMinF: num('oFminF'), fMaxF: num('oFmaxF'), fAbsMin: num('oFabsMin'), fAbsMax: num('oFabsMax'), fAir: num('oFair'),
+    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), split: $('oSplit').checked,
+    minCh: num('oMinCh') || 0, defRad: num('oDefRad')
+  };
+}
+function doOptimize() {
+  const p = curProg(); if (!p) return;
+  $('optSt').textContent = 'Simüle ediliyor…'; $('optWarn').innerHTML = '';
+  setTimeout(() => {
+    try {
+      const t0 = performance.now();
+      const cfg = readCfg();
+      if (cfg.tgt === 'man' && !(cfg.tgtV > 0)) throw new Error('Manuel hedef değeri girin.');
+      lastOpt = runOptimization(p.res, cfg); lastOpt.prog = p; lastOpt.cfg = cfg;
+      $('optSt').textContent = `Bitti (${Math.round(performance.now() - t0)} ms, ızgara ${lastOpt.grid.nr}×${lastOpt.grid.nz}, hücre ${r3(lastOpt.grid.res * 1000) / 1000} ${unitOf(p)}).`;
+      $('bNc').disabled = false;
+      renderOpt(); drawView(true);
+    } catch (e) { lastOpt = null; $('bNc').disabled = true; $('optSt').textContent = ''; $('optWarn').innerHTML = `<div class="warn">⚠ ${xesc(e.message)}</div>`; console.error(e); drawView(true); }
+  }, 20);
+}
+const unitOf = p => p.res.metric ? 'mm' : 'inch';
+function renderOpt() {
+  const o = lastOpt, u = unitOf(o.prog), fu = o.metric ? 'mm/dev' : 'ipr', isF = o.cfg.mode === 'F';
+  $('optWarn').innerHTML = o.warnings.map(w => `<div class="warn">⚠ ${xesc(w)}</div>`).join('');
+  let h = `<table><tr><th>Takım</th><th class="n">Radyus</th><th class="n">Hedef ${isF ? 'Fc (N)' : 'h (' + u + ')'}</th><th class="n">G95 yolu (${u})</th><th class="n">Hava kesmesi</th><th class="n">Maks Fc önce → sonra (N)</th><th class="n">Maks güç önce → sonra (kW)</th><th class="n">Süre önce (dk)</th><th class="n">Süre sonra (dk)</th><th class="n">Kazanç</th></tr>`;
+  let T0 = 0, T1 = 0;
+  o.sum.forEach(s => { T0 += s.t0; T1 += s.t1;
+    h += `<tr><td><b>T${xesc(s.tool)}</b></td><td class="n">${s.R}</td><td class="n">${isF ? Math.round(s.target) : fmtNum(s.target, 5)}</td><td class="n">${r3(s.len)}</td><td class="n">${Math.round(100 * s.air / s.len)}%</td><td class="n">${Math.round(s.Fmax0)} → ${Math.round(s.Fmax1)}</td><td class="n">${r2(s.Pmax0)} → ${r2(s.Pmax1)}</td><td class="n">${r2(s.t0)}</td><td class="n">${r2(s.t1)}</td><td class="n"><b>${s.t0 ? Math.round(100 * (s.t0 - s.t1) / s.t0) : 0}%</b></td></tr>`; });
+  h += `<tr style="font-weight:600;background:#f7f9fc"><td>TOPLAM</td><td></td><td></td><td></td><td></td><td></td><td></td><td class="n">${r2(T0)}</td><td class="n">${r2(T1)}</td><td class="n">${T0 ? Math.round(100 * (T0 - T1) / T0) : 0}% (${r2(T0 - T1)} dk)</td></tr></table>`;
+  $('optSum').innerHTML = h;
+  const rows = o.changed.slice(0, 3000).map(c => {
+    const ch = c.m.chunks || [], cut = ch.filter(x => x.cls === 'cut');
+    const cls = !ch.length ? 'modal F' : cut.length ? (ch.some(x => x.cls === 'air') ? 'kesme + hava' : 'kesme') : (ch.some(x => x.cls === 'air') ? 'hava' : 'yakın');
+    const apA = cut.length ? cut.reduce((s, x) => s + x.ap * x.len, 0) / cut.reduce((s, x) => s + x.len, 0) : 0, apM = Math.max(0, ...cut.map(x => x.ap));
+    const F0 = Math.max(0, ...cut.map(x => x.Fc0)), F1 = Math.max(0, ...cut.map(x => x.Fc1));
+    const fs = c.plan ? c.plan.segs.map(s => fmtNum(s.f, o.fDec)).join(' / ') : '';
+    return `<tr><td class="n">${c.idx + 1}</td><td><code>${xesc(c.orig)}</code></td><td><code>${c.out.map(xesc).join('<br>')}</code></td><td>${cls}</td><td class="n">${cut.length ? fmtNum(apA, 4) + ' / ' + fmtNum(apM, 4) : '—'}</td><td class="n">${cut.length ? Math.round(F0) + ' → ' + Math.round(F1) : '—'}</td><td class="n">${fmtNum(c.m.F, o.fDec)} → ${fs || fmtNum(c.m.F, o.fDec)}</td></tr>`;
+  }).join('');
+  $('optLines').innerHTML = o.changed.length ? `<table><tr><th class="n">Satır</th><th>Orijinal</th><th>Yeni</th><th>Durum</th><th class="n">ap ort / maks (${u})</th><th class="n">Maks Fc (N)</th><th class="n">F (${fu})</th></tr>${rows}</table>` : '<span class="empty">Değişen satır yok (hedef ve sınırlarla mevcut ilerlemeler zaten uygun).</span>';
+}
+function downloadNc() {
+  if (!lastOpt) return;
+  const p = lastOpt.prog, base = p.file.replace(/\.[^.]*$/, '') || p.prog;
+  const ext = (p.file.match(/\.[^.]*$/) || [''])[0];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lastOpt.outText], { type: 'text/plain' }));
+  a.download = base.replace(/[^\w.-]+/g, '_') + '_OPT' + (ext || '.nc');
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+function optSheet() {
+  if (!lastOpt) return null;
+  const o = lastOpt, u = unitOf(o.prog);
+  const rows = [['Satır', 'Takım', 'Item', 'Parça', 'Durum', `Uzunluk (${u})`, `Ø (${u})`, 'Devir', 'vc (m/dk)', `ap (${u})`, 'F önce', 'F sonra', 'Fc önce (N)', 'Fc sonra (N)', 'Güç önce (kW)', 'Güç sonra (kW)', 'Süre önce (dk)', 'Süre sonra (dk)']];
+  o.chunks.forEach(c => rows.push([c.m.li + 1, 'T' + (c.m.tool || '?'), c.m.item ? c.m.item.item : '', (c.q + 1) + '/' + c.nCh, { cut: 'kesme', air: 'hava', near: 'yakın' }[c.cls], r3(c.len), r3(c.D), Math.round(c.n), Math.round(c.vc), Math.round(c.ap * 1e5) / 1e5, c.f0, c.f1r, Math.round(c.Fc0), Math.round(c.Fc1), r2(c.P0), r2(c.P1), Math.round(c.t0 * 1e4) / 1e4, Math.round(c.t1 * 1e4) / 1e4]));
+  return { name: 'Optimizasyon', rows, widths: [8, 8, 7, 7, 8, 12, 10, 8, 9, 11, 9, 9, 12, 12, 13, 13, 13, 13] };
+}
+
+// ---------- önizleme (yarıçap → sağa, Z → yukarı; VTL kesiti gibi) ----------
+let vw = { s: 1, ox: 0, oy: 0 };
+function viewBounds() {
+  const p = lastOpt ? lastOpt.prog : curProg();
+  let b = null;
+  const add = (z, r) => { if (!b) b = { z0: z, z1: z, r0: r, r1: r }; b.z0 = Math.min(b.z0, z); b.z1 = Math.max(b.z1, z); b.r0 = Math.min(b.r0, r); b.r1 = Math.max(b.r1, r); };
+  if (p) p.res.moves.forEach(m => { if (m.mode !== 'G00' && m.feedMode === 'G95' && m.spindle && m.x0 != null) { add(m.z0, m.x0 / 2); add(m.z1, m.x1 / 2); } });
+  if (!b && dxfData) { try { mapDxf(dxfData.prims, mapping()).forEach(s => { add(s[0], s[1]); add(s[2], s[3]); }); } catch (e) {} }
+  return b;
+}
+function fitView() {
+  const cv = $('cv'), b = viewBounds(); if (!b) return;
+  const m = 0.25 * Math.max(b.z1 - b.z0, b.r1 - b.r0, 0.05);
+  const W = b.r1 - b.r0 + 2 * m, H = b.z1 - b.z0 + 2 * m;
+  vw.s = Math.min(cv.width / W, cv.height / H);
+  vw.ox = cv.width / 2 - vw.s * (b.r0 + b.r1) / 2; vw.oy = cv.height / 2 + vw.s * (b.z0 + b.z1) / 2;
+}
+const SX = r => vw.ox + r * vw.s, SY = z => vw.oy - z * vw.s;
+function loadColor(c, mode) {
+  if (c.cls === 'air') return '#58a6ff';
+  if (c.cls === 'near') return '#8a939e';
+  let t;
+  if (mode === 'f') { const q = c.f1r / c.f0; return q > 1.02 ? '#16a34a' : q < 0.98 ? '#dc2626' : '#6b7280'; }
+  const G = lastOpt.groups['T' + (c.m.tool || '?') + ' R' + c.R], v = lastOpt.cfg.mode === 'F' ? (mode === 'a' ? c.Fc1 : c.Fc0) : (mode === 'a' ? c.Fc1 : c.Fc0);
+  const tg = lastOpt.cfg.mode === 'F' ? G.target : Math.max(...G.ch.map(x => x.Fc0)) || 1;
+  t = Math.max(0, Math.min(1, (v / tg - 0.5) / 0.8));
+  return `hsl(${Math.round(130 * (1 - t))},80%,${40 + 5 * (1 - t)}%)`;
+}
+function drawView(refit) {
+  const cv = $('cv'), ctx = cv.getContext('2d');
+  if (refit) fitView();
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, cv.width, cv.height);
+  const o = lastOpt;
+  // ham parça / kaldırılan malzeme
+  if (o) {
+    const g = o.grid, key = g.nr + 'x' + g.nz;
+    if (!o.img || o.imgKey !== key) {
+      const oc = document.createElement('canvas'); oc.width = g.nr; oc.height = g.nz;
+      const ic = oc.getContext('2d'), id = ic.createImageData(g.nr, g.nz), d = id.data;
+      for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nr; i++) {
+        const s = j * g.nr + i, p = ((g.nz - 1 - j) * g.nr + i) * 4;
+        if (g.a[s]) { d[p] = 150; d[p + 1] = 158; d[p + 2] = 170; d[p + 3] = 255; }
+        else if (o.init[s]) { d[p] = 255; d[p + 1] = 196; d[p + 2] = 120; d[p + 3] = 255; }
+      }
+      ic.putImageData(id, 0, 0); o.img = oc; o.imgKey = key;
+    }
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(o.img, SX(g.r0), SY(g.z0 + g.nz * g.res), g.nr * g.res * vw.s, g.nz * g.res * vw.s);
+  }
+  // DXF
+  if (dxfData) {
+    let segs = []; try { segs = mapDxf(dxfData.prims, mapping()); } catch (e) {}
+    ctx.lineWidth = 1;
+    segs.forEach(s => { const on = dxfData.groups[s[4].layer + '|' + s[4].color].on; ctx.strokeStyle = on ? aciCol(s[4].color) : '#d5d9de'; ctx.globalAlpha = on ? 0.9 : 0.6;
+      ctx.beginPath(); ctx.moveTo(SX(s[1]), SY(s[0])); ctx.lineTo(SX(s[3]), SY(s[2])); ctx.stroke(); });
+    ctx.globalAlpha = 1;
+  } else if (document.querySelector('input[name=oStock]:checked').value === 'rect') {
+    try { const s = stockSegs(); ctx.strokeStyle = '#555'; ctx.setLineDash([4, 3]); ctx.beginPath(); s.forEach(q => { ctx.moveTo(SX(q[1]), SY(q[0])); ctx.lineTo(SX(q[3]), SY(q[2])); }); ctx.stroke(); ctx.setLineDash([]); } catch (e) {}
+  }
+  // takım yolları
+  const p = o ? o.prog : curProg();
+  if (p) {
+    p.res.moves.forEach(m => {
+      if (m.x0 == null || m.len < 1e-9) return;
+      const cut = m.mode !== 'G00' && m.feedMode === 'G95' && m.spindle;
+      if (cut && o && m.chunks) return;
+      const gm = moveGeom(m), n = gm.arc ? 16 : 1;
+      ctx.strokeStyle = m.mode === 'G00' ? '#c0c6ce' : cut ? '#1f5fbf' : '#9aa3ad';
+      ctx.setLineDash(m.mode === 'G00' ? [3, 3] : []); ctx.lineWidth = cut ? 1.5 : 1;
+      ctx.beginPath(); for (let q = 0; q <= n; q++) { const [z, r] = gm.at(q / n); q ? ctx.lineTo(SX(r), SY(z)) : ctx.moveTo(SX(r), SY(z)); } ctx.stroke();
+    });
+    ctx.setLineDash([]);
+    if (o) {
+      const mode = $('oColor').value; ctx.lineWidth = 3; ctx.lineCap = 'round';
+      o.chunks.forEach(c => { ctx.strokeStyle = loadColor(c, mode); ctx.beginPath(); const n = c.m.g.arc ? 6 : 1;
+        for (let q = 0; q <= n; q++) { const [z, r] = c.m.g.at((c.q + q / n) / c.nCh); q ? ctx.lineTo(SX(r), SY(z)) : ctx.moveTo(SX(r), SY(z)); } ctx.stroke(); });
+      ctx.lineCap = 'butt';
+    }
+  }
+  // eksen
+  ctx.strokeStyle = '#000'; ctx.globalAlpha = 0.15; ctx.beginPath(); ctx.moveTo(SX(0), 0); ctx.lineTo(SX(0), cv.height); ctx.moveTo(0, SY(0)); ctx.lineTo(cv.width, SY(0)); ctx.stroke(); ctx.globalAlpha = 1;
+}
+(function wireView() {
+  const cv = $('cv'); let drag = null;
+  cv.addEventListener('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(), mx = (e.clientX - r.left) * cv.width / r.width, my = (e.clientY - r.top) * cv.height / r.height;
+    const k = e.deltaY < 0 ? 1.25 : 0.8; vw.ox = mx - (mx - vw.ox) * k; vw.oy = my - (my - vw.oy) * k; vw.s *= k; drawView(); }, { passive: false });
+  cv.addEventListener('mousedown', e => { drag = [e.clientX, e.clientY]; });
+  window.addEventListener('mouseup', () => { drag = null; });
+  window.addEventListener('mousemove', e => { if (!drag) return; const r = cv.getBoundingClientRect(), k = cv.width / r.width; vw.ox += (e.clientX - drag[0]) * k; vw.oy += (e.clientY - drag[1]) * k; drag = [e.clientX, e.clientY]; drawView(); });
+  cv.addEventListener('mousemove', e => { const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * cv.width / r.width, y = (e.clientY - r.top) * cv.height / r.height;
+    $('cvPos').textContent = `Ø ${fmtNum(2 * (x - vw.ox) / vw.s, 4)}  Z ${fmtNum((vw.oy - y) / vw.s, 4)}`; });
+  cv.addEventListener('dblclick', () => drawView(true));
+})();
+fillMats();
+$('oProg').onchange = () => { syncUnits(); drawView(true); };
+$('oDxf').onchange = e => { if (e.target.files[0]) loadDxf(e.target.files[0]); e.target.value = ''; };
+['oOri', 'oAx', 'oZ0', 'oSr', 'oSz', 'oSc', 'oDmin', 'oDmax', 'oZmin', 'oZmax'].forEach(id => $(id).addEventListener('change', () => drawView()));
+document.querySelectorAll('input[name=oStock]').forEach(r => r.onchange = () => drawView());
+$('oColor').onchange = () => drawView();
+$('oTgt').onchange = () => { $('oTgtV').disabled = $('oTgt').value !== 'man'; };
+$('oMode').onchange = () => { $('tgtU').textContent = $('oMode').value === 'F' ? 'N' : ($('oProg').value && curProg() && curProg().res.metric ? 'mm' : 'inch'); };
+$('bOpt').onclick = doOptimize;
+$('bNc').onclick = downloadNc;
+$('bFit').onclick = () => drawView(true);
+optRefresh(); drawView();
 </script>
 </body>
 </html>
