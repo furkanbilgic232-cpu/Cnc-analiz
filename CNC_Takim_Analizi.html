@@ -712,11 +712,20 @@ function runOptimization(res0, cfg) {
       for (let di = -n; di <= n; di++) { const i = ci + di; if (i < 0 || i >= g.nr || !g.a[j * g.nr + i]) continue;
         const zc = g.z0 + (j + 0.5) * res, rc = g.r0 + (i + 0.5) * res, d = Math.hypot(zc - t.z, rc - t.r);
         if (d < best) { best = d; bz = zc; br = rc; } } }
-    if (best === 1e9) { t.gap = null; return; }
-    t.gap = Math.max(0, best - res / 2 - t.R); t.nz = bz; t.nr = br;
+    t.near = best === 1e9 ? null : Math.max(0, best - res / 2 - t.R);
     // programdan hesaplanan yüzey (uç merkezi ± (R + şim)), referansa yakın olan yön
-    if (t.axis === 'Z') { const a = t.z - t.R - t.shim, b = t.z + t.R + t.shim; t.calc = Math.abs(a - t.ref) < Math.abs(b - t.ref) ? a : b; }
-    else { const a = 2 * (t.r + t.R + t.shim), b = 2 * (t.r - t.R - t.shim); t.calc = Math.abs(a - t.ref) < Math.abs(b - t.ref) ? a : b; }
+    let dir;
+    if (t.axis === 'Z') { const a = t.z - t.R - t.shim, b = t.z + t.R + t.shim; dir = Math.abs(a - t.ref) <= Math.abs(b - t.ref) ? -1 : 1; t.calc = dir < 0 ? a : b; }
+    else { const a = 2 * (t.r + t.R + t.shim), b = 2 * (t.r - t.R - t.shim); dir = Math.abs(a - t.ref) <= Math.abs(b - t.ref) ? 1 : -1; t.calc = dir > 0 ? a : b; }
+    // şimin konduğu eksen boyunca ışın: Z durağında dikey, X durağında yatay (yarıçap yönünde)
+    t.gap = null;
+    const maxD = t.R + 0.25 * U, st = res / 4;
+    for (let d = 0; d <= maxD; d += st) {
+      const z = t.axis === 'Z' ? t.z + dir * d : t.z, r = t.axis === 'X' ? t.r + dir * d : t.r;
+      const i = Math.floor((r - g.r0) / res), j = Math.floor((z - g.z0) / res);
+      if (i < 0 || i >= g.nr || j < 0 || j >= g.nz) break;
+      if (g.a[j * g.nr + i]) { t.gap = Math.max(0, d - t.R); t.nz = z; t.nr = r; break; }
+    }
   }
   if (cfg.stockOnly) { touches.forEach(evalTouch); return { metric, grid: g, init, warnings, touches, stockOnly: true }; }
 
@@ -1102,10 +1111,10 @@ function touchBad(t, U) { return t.gap == null || Math.abs(t.gap - t.shim) > 0.0
 function renderTouches(o) {
   const T = o.touches || [], u = unitOf(o.prog), U = o.metric ? 25.4 : 1, L = o.prog.res.lines;
   if (!T.length) { $('optTouch').innerHTML = '<span class="empty">Programda ADJUST … OFFSET … REF ölçüm durağı bulunamadı.</span>'; return; }
-  $('optTouch').innerHTML = `<table><tr><th>Satır</th><th>Eksen</th><th class="n">REF</th><th class="n">Uç merkezi (Ø / Z)</th><th class="n">Uç R</th><th class="n">Programdan yüzey (merkez ± R ± şim)</th><th class="n">Şim</th><th class="n">Model boşluğu (${u})</th><th class="n">Fark</th><th>Sonuç</th></tr>` +
+  $('optTouch').innerHTML = `<table><tr><th>Satır</th><th>Eksen</th><th class="n">REF</th><th class="n">Uç merkezi (Ø / Z)</th><th class="n">Uç R</th><th class="n">Programdan yüzey (merkez ± R ± şim)</th><th class="n">Şim</th><th class="n">Model boşluğu, eksen yönünde (${u}, tek taraf)</th><th class="n">Fark</th><th class="n">En yakın stok, her yön</th><th>Sonuç</th></tr>` +
     T.map(t => { const bad = touchBad(t, U);
       return `<tr><td>${nLabel(L, t.idx)}</td><td>${t.axis}</td><td class="n">${t.ref}</td><td class="n">Ø${fmtNum(2 * t.r, 4)} / Z${fmtNum(t.z, 4)}</td><td class="n">${t.R}</td><td class="n">${t.calc != null ? fmtNum(t.calc, 4) + (Math.abs(t.calc - t.ref) > 0.003 * U ? ' <span class="warn">(REF ile ' + fmtNum(t.calc - t.ref, 4) + ')</span>' : '') : ''}</td><td class="n">${t.shim}</td>` +
-        `<td class="n">${t.out ? 'ızgara dışı' : t.gap == null ? '<span class="warn">yakında stok yok</span>' : fmtNum(t.gap, 4)}</td><td class="n">${t.gap != null ? fmtNum(t.gap - t.shim, 4) : ''}</td>` +
+        `<td class="n">${t.out ? 'ızgara dışı' : t.gap == null ? '<span class="warn">yakında stok yok</span>' : fmtNum(t.gap, 4)}</td><td class="n">${t.gap != null ? fmtNum(t.gap - t.shim, 4) : ''}</td><td class="n">${t.near != null ? fmtNum(t.near, 4) + (t.gap != null && t.near < t.gap - 0.003 * U ? ' <span class="note">(köşe / başka yüzey daha yakın)</span>' : '') : ''}</td>` +
         `<td>${t.out ? '—' : bad ? '<span class="warn">✗ stok modeli bu noktada ' + (t.gap == null || t.gap > t.shim ? 'eksik' : 'fazla') + '</span>' : '✓ uyumlu'}</td></tr>`; }).join('') + '</table>';
 }
 function downloadNc() {
