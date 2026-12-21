@@ -127,6 +127,8 @@
         <div class="f"><span>Giriş hareketinde F'i artırma <small>(önerilen)</small></span><input type="checkbox" id="oEngage" checked></div>
         <div class="f"><span>Uzun G01 satırlarını böl</span><input type="checkbox" id="oSplit" checked></div>
         <div class="f"><span>Min. değişiklik <small>%</small></span><input type="number" id="oMinCh" value="3" step="1"></div>
+        <div class="f"><span>NC'de N numaralarını yeniden sırala</span><input type="checkbox" id="oRenum" checked></div>
+        <div class="f"><span>N başlangıç / adım <small>(boş = programdan)</small></span><span><input type="number" id="oNStart" placeholder="oto" style="width:58px"> <input type="number" id="oNStep" placeholder="oto" style="width:58px"></span></div>
       </fieldset>
     </div>
     <div class="row">
@@ -904,7 +906,7 @@ function runOptimization(res0, cfg) {
   });
 
   // NC çıktısı (modal F takibiyle)
-  const lines = res0.lines, out = [], moveByLine = {};
+  const lines = res0.lines, out = [], moveByLine = {}, inserted = new Set();
   res0.moves.forEach(m => { moveByLine[m.li] = m; });
   let outF = null, origF = null;
   const changed = [];
@@ -940,7 +942,7 @@ function runOptimization(res0, cfg) {
         newLines.push(t);
       }
     });
-    newLines.forEach(t => out.push(t));
+    newLines.forEach((t, k) => { if (k < newLines.length - 1) inserted.add(out.length); out.push(t); });
     changed.push({ idx, m, orig: raw, out: newLines, plan: pl });
   }
 
@@ -950,7 +952,7 @@ function runOptimization(res0, cfg) {
     G.ch.forEach(c => { o.len += c.len; if (c.cls === 'air') o.air += c.len; if (c.cls === 'near') o.near += c.len; o.t0 += c.t0; o.t1 += c.t1; o.Fmax0 = Math.max(o.Fmax0, c.Fc0); o.Fmax1 = Math.max(o.Fmax1, c.Fc1); o.Pmax0 = Math.max(o.Pmax0, c.P0); o.Pmax1 = Math.max(o.Pmax1, c.P1); });
     return o;
   }).sort((a, b) => a.key.localeCompare(b.key));
-  return { metric, grid: g, init, remBy, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), changed, plans, fDec };
+  return { metric, grid: g, init, remBy, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), outLines: out, inserted, changed, plans, fDec };
 }
 
 // ---------- app ----------
@@ -1157,12 +1159,51 @@ function renderTouches(o) {
         `<td class="n">${t.out ? 'ızgara dışı' : t.gap == null ? '<span class="warn">yakında stok yok</span>' : fmtNum(t.gap, 4)}</td><td class="n">${t.gap != null ? fmtNum(t.gap - t.shim, 4) : ''}</td><td class="n">${t.near != null ? fmtNum(t.near, 4) + (t.gap != null && t.near < t.gap - 0.003 * U ? ' <span class="note">(köşe / başka yüzey daha yakın)</span>' : '') : ''}</td>` +
         `<td>${t.out ? '—' : bad ? '<span class="warn">✗ stok modeli bu noktada ' + (t.gap == null || t.gap > t.shim ? 'eksik' : 'fazla') + '</span>' : '✓ uyumlu'}</td></tr>`; }).join('') + '</table>';
 }
+// N numaralarını yeniden sırala; G70-G73 P/Q, GOTO, M99 P, M97 P atıflarını yeni numaraya çevir
+function renumberNc(lines, inserted, start, step) {
+  const nre = /^(\s*)N(\d+)/i, ns = [];
+  lines.forEach((l, i) => { const m = nre.exec(l); if (m && !inserted.has(i)) ns.push({ v: parseInt(m[2], 10), s: m[2] }); });
+  if (!ns.length) return { lines, info: 'Programda N numarası yok; numaralandırma yapılmadı.' };
+  const width = Math.max(0, ...ns.filter(x => x.s.length > 1 && x.s[0] === '0').map(x => x.s.length));
+  if (!(step > 0)) { const cnt = {}; for (let k = 1; k < ns.length; k++) { const d = ns[k].v - ns[k - 1].v; if (d > 0) cnt[d] = (cnt[d] || 0) + 1; }
+    step = +Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || 1; }
+  if (!(start >= 0) || !isFinite(start)) start = ns[0].v;
+  const map = new Map(), lab = n => 'N' + String(n).padStart(width, '0');
+  let n = start;
+  const out = lines.map((l, i) => {
+    const m = nre.exec(l);
+    if (!m && !inserted.has(i)) return l;
+    const L = lab(n); if (m && !map.has(parseInt(m[2], 10))) map.set(parseInt(m[2], 10), n); n += step;
+    return m ? l.replace(nre, m[1] + L) : L + ' ' + l;
+  });
+  const miss = [];
+  const ref = (pre, num) => { const v = parseInt(num, 10); if (!map.has(v)) { miss.push(num); return pre + num; } return pre + (num.length > 1 && num[0] === '0' ? String(map.get(v)).padStart(num.length, '0') : String(map.get(v))); };
+  const fixed = out.map(l => {
+    const ci = l.search(/[(;]/), code = ci >= 0 ? l.slice(0, ci) : l, rest = ci >= 0 ? l.slice(ci) : '';
+    let c = code;
+    if (/G\s*0?7[0-3](?!\d)/i.test(c)) c = c.replace(/([PQ]\s*)(\d+)(?![.\d])/gi, (_, a, b) => ref(a, b));
+    c = c.replace(/(GOTO\s*N?)(\d+)/gi, (_, a, b) => ref(a, b)).replace(/(M\s*9[79]\s*P\s*)(\d+)/gi, (_, a, b) => ref(a, b));
+    return c + rest;
+  });
+  const last = n - step;
+  let info = `N numaraları yeniden sıralandı: ${lab(start)} … ${lab(last)}, adım ${step}` + (map.size ? '' : '') + '.';
+  if (last > 99999) info += ' ⚠ 99999 aşıldı; kontrolünüz kabul etmeyebilir, adımı küçültün.';
+  if (miss.length) info += ` ⚠ Bulunamayan atıf: ${[...new Set(miss)].slice(0, 5).join(', ')} (elle kontrol edin).`;
+  return { lines: fixed, info, step, start };
+}
+function outputText() {
+  if (!lastOpt) return '';
+  if (!$('oRenum').checked) return { text: lastOpt.outText, info: lastOpt.inserted.size ? `${lastOpt.inserted.size} eklenen satır N numarasız.` : '' };
+  const r = renumberNc(lastOpt.outLines, lastOpt.inserted, $('oNStart').value === '' ? NaN : num('oNStart'), $('oNStep').value === '' ? NaN : num('oNStep'));
+  return { text: r.lines.join('\r\n'), info: r.info };
+}
 function downloadNc() {
   if (!lastOpt) return;
+  const ot = outputText(); $('optSt').textContent = ot.info || '';
   const p = lastOpt.prog, base = p.file.replace(/\.[^.]*$/, '') || p.prog;
   const ext = (p.file.match(/\.[^.]*$/) || [''])[0];
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([lastOpt.outText], { type: 'text/plain' }));
+  a.href = URL.createObjectURL(new Blob([ot.text], { type: 'text/plain' }));
   a.download = base.replace(/[^\w.-]+/g, '_') + '_OPT' + (ext || '.nc');
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
