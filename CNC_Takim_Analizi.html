@@ -124,6 +124,7 @@
         <div class="f"><span>Güvenlik payı <small class="u">inch</small></span><input type="number" id="oSafe" step="0.001"></div>
         <div class="f"><span>Tezgâh güç sınırı <small>kW (0 = yok)</small></span><input type="number" id="oPmax" value="0" step="1"></div>
         <div class="f"><span>Parça boyu <small class="u">inch</small></span><input type="number" id="oChunk" step="0.01"></div>
+        <div class="f"><span>Giriş hareketinde F'i artırma <small>(önerilen)</small></span><input type="checkbox" id="oEngage" checked></div>
         <div class="f"><span>Uzun G01 satırlarını böl</span><input type="checkbox" id="oSplit" checked></div>
         <div class="f"><span>Min. değişiklik <small>%</small></span><input type="number" id="oMinCh" value="3" step="1"></div>
       </fieldset>
@@ -743,6 +744,9 @@ function runOptimization(res0, cfg) {
   if (posHits.length) warnings.push(`${posHits.length} adet G94 yaklaşma hareketi ham parça modelinin içinden geçiyor; en derinleri: ${posHits.slice(0, 6).map(m => nLabel(res0.lines, m.li) + ' (' + fmtNum(m.hit.depth, 3) + ')').join(', ')}. ` +
     `Program tezgâhta çarpmıyorsa sorun ham parça modelindedir: o bölgede çizimde fazladan kontur, açık çizgi ya da hizalama kayması vardır. Önizlemede kırmızı çizilen hareketlere tıklayarak bakın. Bu bölgelerdeki F sonuçlarına güvenmeyin.`);
 
+  // giriş (engage) hareketi: konumlamadan (G00/G94) sonraki ilk G95 kesme hareketi
+  { let prevCut = false; moves.forEach(m => { if (isCut(m)) { m.engage = !prevCut; prevCut = true; } else prevCut = false; }); }
+
   // parça (chunk) metrikleri
   const kc = cfg.kc, mc = cfg.mc;
   function force(apU, fU, R) { // program birimleri -> N
@@ -771,7 +775,7 @@ function runOptimization(res0, cfg) {
   // takım başına hedef
   const keyOf = c => 'T' + (c.m.tool || '?') + ' R' + c.R;
   const groups = {};
-  chunks.forEach(c => { const k = keyOf(c); (groups[k] = groups[k] || { key: k, tool: c.m.tool || '?', R: c.R, ch: [] }).ch.push(c); });
+  chunks.forEach(c => { const k = keyOf(c); (groups[k] = groups[k] || { key: k, tool: c.m.tool || '?', R: c.R, defR: false, ch: [] }).ch.push(c); if (!(c.m.item && c.m.item.radius != null)) groups[k].defR = true; });
   const pct = { p50: 0.5, p75: 0.75, p90: 0.9, max: 1 };
   Object.values(groups).forEach(G => {
     const cutc = G.ch.filter(c => c.cls === 'cut');
@@ -784,7 +788,7 @@ function runOptimization(res0, cfg) {
   chunks.forEach(c => {
     const f = c.f0, G = groups[keyOf(c)];
     let fn;
-    if (c.cls === 'air') fn = Math.max(f, cfg.fAir);
+    if (c.cls === 'air') fn = (cfg.keepEngage && c.m.engage) ? f : Math.max(f, cfg.fAir);
     else if (c.cls === 'near') fn = f;
     else {
       fn = cfg.mode === 'F' ? f * Math.pow(G.target / c.Fc0, e) : f * (G.target / c.h0);
@@ -874,7 +878,7 @@ function runOptimization(res0, cfg) {
 
   // özet
   const sum = Object.values(groups).map(G => {
-    const o = { key: G.key, tool: G.tool, R: G.R, target: G.target, len: 0, air: 0, near: 0, t0: 0, t1: 0, Fmax0: 0, Fmax1: 0, Pmax0: 0, Pmax1: 0 };
+    const o = { key: G.key, tool: G.tool, R: G.R, defR: G.defR, target: G.target, len: 0, air: 0, near: 0, t0: 0, t1: 0, Fmax0: 0, Fmax1: 0, Pmax0: 0, Pmax1: 0 };
     G.ch.forEach(c => { o.len += c.len; if (c.cls === 'air') o.air += c.len; if (c.cls === 'near') o.near += c.len; o.t0 += c.t0; o.t1 += c.t1; o.Fmax0 = Math.max(o.Fmax0, c.Fc0); o.Fmax1 = Math.max(o.Fmax1, c.Fc1); o.Pmax0 = Math.max(o.Pmax0, c.P0); o.Pmax1 = Math.max(o.Pmax1, c.P1); });
     return o;
   }).sort((a, b) => a.key.localeCompare(b.key));
@@ -1024,7 +1028,7 @@ function readCfg() {
   return {
     stock: stockSegs(), kc: num('oKc'), mc: num('oMc'), mode: $('oMode').value, tgt: $('oTgt').value, tgtV: num('oTgtV'),
     fMinF: num('oFminF'), fMaxF: num('oFmaxF'), fAbsMin: num('oFabsMin'), fAbsMax: num('oFabsMax'), fAir: num('oFair'),
-    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), split: $('oSplit').checked,
+    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), split: $('oSplit').checked, keepEngage: $('oEngage').checked,
     minCh: num('oMinCh') || 0, defRad: num('oDefRad')
   };
 }
@@ -1050,7 +1054,7 @@ function renderOpt() {
   let h = `<table><tr><th>Takım</th><th class="n">Radyus</th><th class="n">Hedef ${isF ? 'Fc (N)' : 'h (' + u + ')'}</th><th class="n">G95 yolu (${u})</th><th class="n">Hava kesmesi</th><th class="n">Maks Fc önce → sonra (N)</th><th class="n">Maks güç önce → sonra (kW)</th><th class="n">Süre önce (dk)</th><th class="n">Süre sonra (dk)</th><th class="n">Kazanç</th></tr>`;
   let T0 = 0, T1 = 0;
   o.sum.forEach(s => { T0 += s.t0; T1 += s.t1;
-    h += `<tr><td><b>T${xesc(s.tool)}</b></td><td class="n">${s.R}</td><td class="n">${isF ? Math.round(s.target) : fmtNum(s.target, 5)}</td><td class="n">${r3(s.len)}</td><td class="n">${Math.round(100 * s.air / s.len)}%</td><td class="n">${Math.round(s.Fmax0)} → ${Math.round(s.Fmax1)}</td><td class="n">${r2(s.Pmax0)} → ${r2(s.Pmax1)}</td><td class="n">${r2(s.t0)}</td><td class="n">${r2(s.t1)}</td><td class="n"><b>${s.t0 ? Math.round(100 * (s.t0 - s.t1) / s.t0) : 0}%</b></td></tr>`; });
+    h += `<tr><td><b>T${xesc(s.tool)}</b></td><td class="n">${s.R}${s.defR ? ' <span class="warn" title="Item başında RAD mesajı bulunamadı">(RAD yok!)</span>' : ''}</td><td class="n">${isF ? Math.round(s.target) : fmtNum(s.target, 5)}</td><td class="n">${r3(s.len)}</td><td class="n">${Math.round(100 * s.air / s.len)}%</td><td class="n">${Math.round(s.Fmax0)} → ${Math.round(s.Fmax1)}</td><td class="n">${r2(s.Pmax0)} → ${r2(s.Pmax1)}</td><td class="n">${r2(s.t0)}</td><td class="n">${r2(s.t1)}</td><td class="n"><b>${s.t0 ? Math.round(100 * (s.t0 - s.t1) / s.t0) : 0}%</b></td></tr>`; });
   h += `<tr style="font-weight:600;background:#f7f9fc"><td>TOPLAM</td><td></td><td></td><td></td><td></td><td></td><td></td><td class="n">${r2(T0)}</td><td class="n">${r2(T1)}</td><td class="n">${T0 ? Math.round(100 * (T0 - T1) / T0) : 0}% (${r2(T0 - T1)} dk)</td></tr></table>`;
   $('optSum').innerHTML = h;
   const rows = o.changed.slice(0, 3000).map(c => {
@@ -1104,6 +1108,8 @@ function inspect(e) {
   } else {
     const c = best.c, m = c.m, cls = { cut: 'kesme', air: 'hava kesmesi', near: 'yakın (F değişmez)' }[c.cls];
     $('cvInfo').innerHTML = `<b>${nLabel(L, m.li)}</b> <code>${xesc(L[m.li])}</code> · parça ${c.q + 1}/${c.nCh} · T${xesc(m.tool || '?')} R${c.R}<br>` +
+      (m.engage ? 'Giriş (engage) hareketi' + (o.cfg.keepEngage && c.cls === 'air' ? ', F korunuyor' : '') + ' · ' : '') +
+      `Radyus ${c.R} (${m.item && m.item.radius != null ? 'RAD mesajından' : '<span class="warn">RAD yok, varsayılan</span>'}) · ` +
       `Durum: <b>${cls}</b> · ap ${fmtNum(c.ap, 4)} ${u} · Ø ${fmtNum(c.D, 3)} · ${Math.round(c.n)} dev/dk · vc ${Math.round(c.vc)} m/dk · ` +
       `F ${fmtNum(c.f0, o.fDec)} → <b>${fmtNum(c.f1r, o.fDec)}</b>` + (c.cls === 'cut' ? ` · Fc ${Math.round(c.Fc0)} → ${Math.round(c.Fc1)} N · güç ${r2(c.P0)} → ${r2(c.P1)} kW` : '');
   }
