@@ -143,6 +143,11 @@
     <canvas id="cv" width="1240" height="620" style="margin-top:6px"></canvas>
     <div class="note">Fare tekerleği ile yakınlaş, sürükleyerek kaydır, çift tıkla sığdır. <b>Bir yola tıklayın:</b> satır, ap, F ve kuvvet gösterilir. İmleç: <span id="cvPos"></span></div>
     <div id="cvInfo" class="note" style="background:#f3f6fa;border-radius:6px;padding:6px 8px;min-height:18px">Kırmızı çizgi + daire: ham parça modeline giren G94 hareketi. Pembe kesikli: dolguya katılmayan açık DXF çizgisi.</div>
+    <h2 style="margin-top:14px">Ölçüm durakları ile ham parça kontrolü</h2>
+    <div class="scroll" id="optTouch"><span class="empty">“Ham parçayı kontrol et” veya simülasyondan sonra dolar.</span></div>
+    <div class="note">Programdaki <code>ADJUST X/Z-OFFSET W/.020 REF …</code> duraklarında uç ham parçaya şim kadar uzaktır. Simülasyondaki stok doğruysa
+      <b>model boşluğu ≈ şim</b> çıkar. Fark büyükse o bölgede çizimdeki stok yanlıştır: boşluk şimden <b>büyük</b> → modelde malzeme eksik (kesme “hava” görünür),
+      <b>küçük / 0</b> → modelde malzeme fazla. Önizlemede bu noktalar daire ile gösterilir (yeşil uygun, kırmızı sorunlu).</div>
     <h2 style="margin-top:14px">Takım bazında sonuç</h2>
     <div class="scroll" id="optSum"></div>
     <h2 style="margin-top:14px">Değişen satırlar</h2>
@@ -690,7 +695,30 @@ function runOptimization(res0, cfg) {
   const init = g.a.slice();
   let stockCells = 0; for (let q = 0; q < init.length; q++) stockCells += init[q];
   if (!stockCells && !warnings.length) warnings.push('Ham parça kesme bölgesiyle hiç kesişmiyor: eşleme (eksen / Z0 / yön) ayarlarını kontrol edin.');
-  if (cfg.stockOnly) return { metric, grid: g, init, warnings, stockOnly: true };
+  // ölçüm (touch-off) durakları: ADJUST X/Z-OFFSET W/.020 REF. ...  → uç ile model stok arasındaki boşluk şim kadar olmalı
+  const touches = [];
+  res0.lines.forEach((ln, idx) => {
+    const mt = /ADJUST\s*([XZ])\s*-?\s*OFFSET\s*W\s*\/?\s*([\d.]+)\s*REF\.?\s*([\d.]+)/i.exec(ln); if (!mt) return;
+    let mv = null; for (const m of res0.moves) { if (m.li < idx) mv = m; else break; }
+    if (!mv || mv.x1 == null) return;
+    touches.push({ idx, axis: mt[1].toUpperCase(), shim: parseFloat(mt[2]), ref: parseFloat(mt[3]), z: mv.z1, r: mv.x1 / 2, R: radOf(mv), done: false });
+  });
+  function evalTouch(t) {
+    t.done = true;
+    const ci = Math.floor((t.r - g.r0) / res), cj = Math.floor((t.z - g.z0) / res), n = Math.ceil((t.R + 0.25 * U) / res);
+    if (ci < 0 || ci >= g.nr || cj < 0 || cj >= g.nz) { t.out = true; return; }
+    let best = 1e9, bz = 0, br = 0;
+    for (let dj = -n; dj <= n; dj++) { const j = cj + dj; if (j < 0 || j >= g.nz) continue;
+      for (let di = -n; di <= n; di++) { const i = ci + di; if (i < 0 || i >= g.nr || !g.a[j * g.nr + i]) continue;
+        const zc = g.z0 + (j + 0.5) * res, rc = g.r0 + (i + 0.5) * res, d = Math.hypot(zc - t.z, rc - t.r);
+        if (d < best) { best = d; bz = zc; br = rc; } } }
+    if (best === 1e9) { t.gap = null; return; }
+    t.gap = Math.max(0, best - res / 2 - t.R); t.nz = bz; t.nr = br;
+    // programdan hesaplanan yüzey (uç merkezi ± (R + şim)), referansa yakın olan yön
+    if (t.axis === 'Z') { const a = t.z - t.R - t.shim, b = t.z + t.R + t.shim; t.calc = Math.abs(a - t.ref) < Math.abs(b - t.ref) ? a : b; }
+    else { const a = 2 * (t.r + t.R + t.shim), b = 2 * (t.r - t.R - t.shim); t.calc = Math.abs(a - t.ref) < Math.abs(b - t.ref) ? a : b; }
+  }
+  if (cfg.stockOnly) { touches.forEach(evalTouch); return { metric, grid: g, init, warnings, touches, stockOnly: true }; }
 
   // disk ve halka ofsetleri
   const offCache = {};
@@ -707,6 +735,7 @@ function runOptimization(res0, cfg) {
   const chunks = [];
   let posHits = [];
   moves.forEach(m => {
+    touches.forEach(t => { if (!t.done && t.idx < m.li) evalTouch(t); });
     const cut = isCut(m), pos = isPos(m);
     if (!cut && !pos) return;
     const R = cut ? radOf(m) : (m.item && m.item.radius != null ? m.item.radius : cfg.defRad);
@@ -740,6 +769,7 @@ function runOptimization(res0, cfg) {
     }
     if (pos && maxHit > Math.max(2 * res, 0.003 * U)) { m.hit = { depth: maxHit, at: hitAt }; posHits.push(m); } else if (pos) m.hit = null;
   });
+  touches.forEach(t => { if (!t.done) evalTouch(t); });
   posHits.sort((x, y) => y.hit.depth - x.hit.depth);
   if (posHits.length) warnings.push(`${posHits.length} adet G94 yaklaşma hareketi ham parça modelinin içinden geçiyor; en derinleri: ${posHits.slice(0, 6).map(m => nLabel(res0.lines, m.li) + ' (' + fmtNum(m.hit.depth, 3) + ')').join(', ')}. ` +
     `Program tezgâhta çarpmıyorsa sorun ham parça modelindedir: o bölgede çizimde fazladan kontur, açık çizgi ya da hizalama kayması vardır. Önizlemede kırmızı çizilen hareketlere tıklayarak bakın. Bu bölgelerdeki F sonuçlarına güvenmeyin.`);
@@ -882,7 +912,7 @@ function runOptimization(res0, cfg) {
     G.ch.forEach(c => { o.len += c.len; if (c.cls === 'air') o.air += c.len; if (c.cls === 'near') o.near += c.len; o.t0 += c.t0; o.t1 += c.t1; o.Fmax0 = Math.max(o.Fmax0, c.Fc0); o.Fmax1 = Math.max(o.Fmax1, c.Fc1); o.Pmax0 = Math.max(o.Pmax0, c.P0); o.Pmax1 = Math.max(o.Pmax1, c.P1); });
     return o;
   }).sort((a, b) => a.key.localeCompare(b.key));
-  return { metric, grid: g, init, chunks, posHits, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), changed, plans, fDec };
+  return { metric, grid: g, init, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), changed, plans, fDec };
 }
 
 // ---------- app ----------
@@ -1057,6 +1087,7 @@ function renderOpt() {
     h += `<tr><td><b>T${xesc(s.tool)}</b></td><td class="n">${s.R}${s.defR ? ' <span class="warn" title="Item başında RAD mesajı bulunamadı">(RAD yok!)</span>' : ''}</td><td class="n">${isF ? Math.round(s.target) : fmtNum(s.target, 5)}</td><td class="n">${r3(s.len)}</td><td class="n">${Math.round(100 * s.air / s.len)}%</td><td class="n">${Math.round(s.Fmax0)} → ${Math.round(s.Fmax1)}</td><td class="n">${r2(s.Pmax0)} → ${r2(s.Pmax1)}</td><td class="n">${r2(s.t0)}</td><td class="n">${r2(s.t1)}</td><td class="n"><b>${s.t0 ? Math.round(100 * (s.t0 - s.t1) / s.t0) : 0}%</b></td></tr>`; });
   h += `<tr style="font-weight:600;background:#f7f9fc"><td>TOPLAM</td><td></td><td></td><td></td><td></td><td></td><td></td><td class="n">${r2(T0)}</td><td class="n">${r2(T1)}</td><td class="n">${T0 ? Math.round(100 * (T0 - T1) / T0) : 0}% (${r2(T0 - T1)} dk)</td></tr></table>`;
   $('optSum').innerHTML = h;
+  renderTouches(o);
   const rows = o.changed.slice(0, 3000).map(c => {
     const ch = c.m.chunks || [], cut = ch.filter(x => x.cls === 'cut');
     const cls = !ch.length ? 'modal F' : cut.length ? (ch.some(x => x.cls === 'air') ? 'kesme + hava' : 'kesme') : (ch.some(x => x.cls === 'air') ? 'hava' : 'yakın');
@@ -1066,6 +1097,16 @@ function renderOpt() {
     return `<tr><td>${nLabel(o.prog.res.lines, c.idx)}</td><td><code>${xesc(c.orig)}</code></td><td><code>${c.out.map(xesc).join('<br>')}</code></td><td>${cls}</td><td class="n">${cut.length ? fmtNum(apA, 4) + ' / ' + fmtNum(apM, 4) : '—'}</td><td class="n">${cut.length ? Math.round(F0) + ' → ' + Math.round(F1) : '—'}</td><td class="n">${fmtNum(c.m.F, o.fDec)} → ${fs || fmtNum(c.m.F, o.fDec)}</td></tr>`;
   }).join('');
   $('optLines').innerHTML = o.changed.length ? `<table><tr><th>Satır</th><th>Orijinal</th><th>Yeni</th><th>Durum</th><th class="n">ap ort / maks (${u})</th><th class="n">Maks Fc (N)</th><th class="n">F (${fu})</th></tr>${rows}</table>` : '<span class="empty">Değişen satır yok (hedef ve sınırlarla mevcut ilerlemeler zaten uygun).</span>';
+}
+function touchBad(t, U) { return t.gap == null || Math.abs(t.gap - t.shim) > 0.005 * U; }
+function renderTouches(o) {
+  const T = o.touches || [], u = unitOf(o.prog), U = o.metric ? 25.4 : 1, L = o.prog.res.lines;
+  if (!T.length) { $('optTouch').innerHTML = '<span class="empty">Programda ADJUST … OFFSET … REF ölçüm durağı bulunamadı.</span>'; return; }
+  $('optTouch').innerHTML = `<table><tr><th>Satır</th><th>Eksen</th><th class="n">REF</th><th class="n">Uç merkezi (Ø / Z)</th><th class="n">Uç R</th><th class="n">Programdan yüzey (merkez ± R ± şim)</th><th class="n">Şim</th><th class="n">Model boşluğu (${u})</th><th class="n">Fark</th><th>Sonuç</th></tr>` +
+    T.map(t => { const bad = touchBad(t, U);
+      return `<tr><td>${nLabel(L, t.idx)}</td><td>${t.axis}</td><td class="n">${t.ref}</td><td class="n">Ø${fmtNum(2 * t.r, 4)} / Z${fmtNum(t.z, 4)}</td><td class="n">${t.R}</td><td class="n">${t.calc != null ? fmtNum(t.calc, 4) + (Math.abs(t.calc - t.ref) > 0.003 * U ? ' <span class="warn">(REF ile ' + fmtNum(t.calc - t.ref, 4) + ')</span>' : '') : ''}</td><td class="n">${t.shim}</td>` +
+        `<td class="n">${t.out ? 'ızgara dışı' : t.gap == null ? '<span class="warn">yakında stok yok</span>' : fmtNum(t.gap, 4)}</td><td class="n">${t.gap != null ? fmtNum(t.gap - t.shim, 4) : ''}</td>` +
+        `<td>${t.out ? '—' : bad ? '<span class="warn">✗ stok modeli bu noktada ' + (t.gap == null || t.gap > t.shim ? 'eksik' : 'fazla') + '</span>' : '✓ uyumlu'}</td></tr>`; }).join('') + '</table>';
 }
 function downloadNc() {
   if (!lastOpt) return;
@@ -1222,6 +1263,12 @@ function drawView(refit) {
         const [z, r] = m.hit.at; ctx.beginPath(); ctx.arc(SX(r), SY(z), 6, 0, 2 * Math.PI); ctx.stroke();
       });
     }
+    const tsrc = showPrev ? stockPrev : o;
+    if (tsrc && tsrc.touches) { const U = tsrc.metric ? 25.4 : 1;
+      tsrc.touches.forEach(t => { if (t.out) return; const bad = touchBad(t, U); ctx.strokeStyle = bad ? '#d00' : '#16a34a'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(SX(t.r), SY(t.z), Math.max(3, t.R * vw.s), 0, 2 * Math.PI); ctx.stroke();
+        ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(SX(t.r), SY(t.z), Math.max(4, (t.R + t.shim) * vw.s), 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+        if (t.gap != null) { ctx.beginPath(); ctx.moveTo(SX(t.r), SY(t.z)); ctx.lineTo(SX(t.nr), SY(t.nz)); ctx.stroke(); } }); }
     if (pick) { ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(pick[0], pick[1], 9, 0, 2 * Math.PI); ctx.stroke(); }
   }
   // eksen
@@ -1258,6 +1305,7 @@ $('bStock').onclick = () => {
       const cfg = readCfg(); cfg.stockOnly = true;
       stockPrev = runOptimization(p.res, cfg); stockPrev.prog = p; showPrev = true;
       $('optWarn').innerHTML = stockPrev.warnings.map(w => `<div class="warn">⚠ ${xesc(w)}</div>`).join('');
+      renderTouches(stockPrev);
       $('optSt').textContent = 'Gri alan = programın gördüğü ham parça. Takım yolunun dışında kalan gri ya da içinde kalan beyaz alan varsa çizim/eşleme yanlıştır.';
       drawView();
     } catch (e) { $('optSt').textContent = ''; $('optWarn').innerHTML = `<div class="warn">⚠ ${xesc(e.message)}</div>`; }
