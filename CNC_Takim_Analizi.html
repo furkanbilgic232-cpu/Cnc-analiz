@@ -44,6 +44,9 @@
   .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:middle; }
   #cv { width:100%; height:auto; border:1px solid var(--line); border-radius:8px; background:#fbfcfd; cursor:grab; display:block; }
   .legend span { display:inline-block; margin-right:12px; font-size:12px; color:var(--mute); }
+  #optLines tr[data-li] { cursor:pointer; }
+  #optLines tr[data-li]:hover td { background:#eef4ff; }
+  #optLines tr.hl td { background:#fff3b0 !important; }
   .legend i { display:inline-block; width:14px; height:4px; vertical-align:middle; margin-right:4px; border-radius:2px; }
   code { font:12px Consolas, monospace; }
 </style>
@@ -139,9 +142,9 @@
     </div>
     <div id="optWarn" style="margin-top:8px"></div>
     <div class="row" style="justify-content:space-between">
-      <div class="legend"><span><i style="background:#ffc478"></i>bu op. kaldırılan</span><span><i style="background:#969eaa"></i>kalan malzeme</span><span><i style="background:#58a6ff"></i>hava kesmesi</span><span><i style="background:#8a939e"></i>yakın (F aynı)</span><span><i style="background:linear-gradient(90deg,hsl(130,80%,45%),hsl(60,80%,42%),hsl(0,80%,40%))"></i>yük düşük → yüksek</span></div>
+      <div class="legend"><span><i style="background:#16a34a"></i>F arttı</span><span><i style="background:#dc2626"></i>F azaldı</span><span><i style="background:#f59e0b"></i>satırda ikisi de</span><span><i style="background:#c3c8cf"></i>değişmedi</span><br><span><i style="background:#ffc478"></i>bu op. kaldırılan</span><span><i style="background:#969eaa"></i>kalan malzeme</span><span><i style="background:#58a6ff"></i>hava kesmesi</span><span><i style="background:#8a939e"></i>yakın (F aynı)</span><span><i style="background:linear-gradient(90deg,hsl(130,80%,45%),hsl(60,80%,42%),hsl(0,80%,40%))"></i>yük düşük → yüksek</span></div>
       <div class="f"><span>Göster</span><select id="oItem" style="width:300px"><option value="">Tüm itemler</option></select> <button id="bPrev" class="ghost" title="Önceki item">◀</button><button id="bNext" class="ghost" title="Sonraki item">▶</button></div>
-      <div class="f"><span>Renk</span><select id="oColor" style="width:170px"><option value="b">Yük (önce)</option><option value="a">Yük (sonra)</option><option value="f">F değişimi (yeşil ↑ / kırmızı ↓)</option></select> <button id="bFit" class="ghost">Sığdır</button></div>
+      <div class="f"><span>Renk</span><select id="oColor" style="width:170px"><option value="c">Değişen satırlar (N etiketli)</option><option value="b">Yük (önce)</option><option value="a">Yük (sonra)</option><option value="f">F değişimi (yeşil ↑ / kırmızı ↓)</option></select> <button id="bFit" class="ghost">Sığdır</button></div>
     </div>
     <canvas id="cv" width="1240" height="620" style="margin-top:6px"></canvas>
     <div class="note">Fare tekerleği ile yakınlaş, sürükleyerek kaydır, çift tıkla sığdır. <b>Bir yola tıklayın:</b> satır, ap, F ve kuvvet gösterilir. İmleç: <span id="cvPos"></span></div>
@@ -1129,6 +1132,30 @@ function doOptimize() {
   }, 20);
 }
 const unitOf = p => p.res.metric ? 'mm' : 'inch';
+let hlLi = null;
+function chgDir(li) { // değişen satırın yönü: 1 hızlandı, -1 yavaşladı, 0 karışık, null değişmedi
+  const pl = lastOpt && lastOpt.plans[li]; if (!pl) return null;
+  const f0 = pl.m.F; let up = false, dn = false;
+  pl.segs.forEach(s => { if (s.f > f0 + 1e-9) up = true; else if (s.f < f0 - 1e-9) dn = true; });
+  return up && dn ? 0 : up ? 1 : dn ? -1 : null;
+}
+function markRow(li) {
+  $('optLines').querySelectorAll('tr.hl').forEach(tr => tr.classList.remove('hl'));
+  const tr = $('optLines').querySelector(`tr[data-li="${li}"]`);
+  if (tr) { tr.classList.add('hl'); const box = $('optLines'); box.scrollTop = tr.offsetTop - box.clientHeight / 2; }
+}
+function focusLine(li) { // tablodan: grafikte o kesime yakınlaş ve vurgula
+  const o = lastOpt; if (!o) return;
+  const m = o.moves.find(x => x.li === li); if (!m) return;
+  if (!inSel(m.item)) { const ix = o.prog.res.items.indexOf(m.item); $('oItem').value = ix >= 0 ? String(ix) : ''; if (o) renderOpt(); }
+  hlLi = li; markRow(li);
+  let b = null; for (let q = 0; q <= 12; q++) { const [z, r] = m.g.at(q / 12); if (!b) b = { z0: z, z1: z, r0: r, r1: r }; b.z0 = Math.min(b.z0, z); b.z1 = Math.max(b.z1, z); b.r0 = Math.min(b.r0, r); b.r1 = Math.max(b.r1, r); }
+  const cv = $('cv'), R = (m.chunks && m.chunks[0] ? m.chunks[0].R : 0.05), mg = Math.max(6 * R, 0.6 * Math.max(b.z1 - b.z0, b.r1 - b.r0), 0.1);
+  vw.s = Math.min(cv.width / (b.r1 - b.r0 + 2 * mg), cv.height / (b.z1 - b.z0 + 2 * mg));
+  vw.ox = cv.width / 2 - vw.s * (b.r0 + b.r1) / 2; vw.oy = cv.height / 2 + vw.s * (b.z0 + b.z1) / 2;
+  if ($('oColor').value !== 'c') $('oColor').value = 'c';
+  drawView(); cv.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 function renderOpt() {
   const o = lastOpt, u = unitOf(o.prog), fu = o.metric ? 'mm/dev' : 'ipr', isF = o.cfg.mode === 'F';
   $('optWarn').innerHTML = o.warnings.map(w => `<div class="warn">⚠ ${xesc(w)}</div>`).join('');
@@ -1145,8 +1172,9 @@ function renderOpt() {
     const apA = cut.length ? cut.reduce((s, x) => s + x.ap * x.len, 0) / cut.reduce((s, x) => s + x.len, 0) : 0, apM = Math.max(0, ...cut.map(x => x.ap));
     const F0 = Math.max(0, ...cut.map(x => x.Fc0)), F1 = Math.max(0, ...cut.map(x => x.Fc1));
     const fs = c.plan ? c.plan.segs.map(s => fmtNum(s.f, o.fDec)).join(' / ') : '';
-    return `<tr><td>${nLabel(o.prog.res.lines, c.idx)}</td><td><code>${xesc(c.orig)}</code></td><td><code>${c.out.map(xesc).join('<br>')}</code></td><td>${cls}</td><td class="n">${cut.length ? fmtNum(apA, 4) + ' / ' + fmtNum(apM, 4) : '—'}</td><td class="n">${cut.length ? Math.round(F0) + ' → ' + Math.round(F1) : '—'}</td><td class="n">${fmtNum(c.m.F, o.fDec)} → ${fs || fmtNum(c.m.F, o.fDec)}</td></tr>`;
+    return `<tr data-li="${c.idx}"${hlLi === c.idx ? ' class="hl"' : ''}><td>${nLabel(o.prog.res.lines, c.idx)}</td><td><code>${xesc(c.orig)}</code></td><td><code>${c.out.map(xesc).join('<br>')}</code></td><td>${cls}</td><td class="n">${cut.length ? fmtNum(apA, 4) + ' / ' + fmtNum(apM, 4) : '—'}</td><td class="n">${cut.length ? Math.round(F0) + ' → ' + Math.round(F1) : '—'}</td><td class="n">${fmtNum(c.m.F, o.fDec)} → ${fs || fmtNum(c.m.F, o.fDec)}</td></tr>`;
   }).join('');
+  setTimeout(() => $('optLines').querySelectorAll('tr[data-li]').forEach(tr => tr.onclick = () => focusLine(+tr.dataset.li)), 0);
   $('optLines').innerHTML = o.changed.length ? `<table><tr><th>Satır</th><th>Orijinal</th><th>Yeni</th><th>Durum</th><th class="n">ap ort / maks (${u})</th><th class="n">Maks Fc (N)</th><th class="n">F (${fu})</th></tr>${rows}</table>` : '<span class="empty">Değişen satır yok (hedef ve sınırlarla mevcut ilerlemeler zaten uygun).</span>';
 }
 function touchBad(t, U) { return t.gap == null || Math.abs(t.gap - t.shim) > 0.005 * U; }
@@ -1233,6 +1261,7 @@ function inspect(e) {
   const u = unitOf(o.prog), L = o.prog.res.lines;
   if (!best) { pick = null; $('cvInfo').innerHTML = 'Yakında takım yolu yok.'; drawView(); return; }
   pick = [x, y];
+  { const li = best.c ? best.c.m.li : best.m.li; hlLi = li; markRow(li); }
   if (best.m) {
     const m = best.m;
     $('cvInfo').innerHTML = `<b>${nLabel(L, m.li)}</b> <code>${xesc(L[m.li])}</code><br><span class="warn">G94 hareketi ham parça modeline <b>${fmtNum(m.hit.depth, 4)} ${u}</b> giriyor.</span> Tezgâhta çarpmıyorsa bu bölgede çizimdeki stok gerçekte yok: fazladan kontur / açık çizgi / hizalama kontrol edin.`;
@@ -1347,8 +1376,33 @@ function drawView(refit) {
     ctx.setLineDash([]);
     if (o) {
       const mode = $('oColor').value; ctx.lineWidth = 3; ctx.lineCap = 'round';
-      o.chunks.forEach(c => { if (!inSel(c.m.item)) return; ctx.strokeStyle = loadColor(c, mode); ctx.beginPath(); const n = c.m.g.arc ? 6 : 1;
-        for (let q = 0; q <= n; q++) { const [z, r] = c.m.g.at((c.q + q / n) / c.nCh); q ? ctx.lineTo(SX(r), SY(z)) : ctx.moveTo(SX(r), SY(z)); } ctx.stroke(); });
+      const chgCol = { 1: '#16a34a', '-1': '#dc2626', 0: '#f59e0b' };
+      const strokeMove = (m, t0, t1) => { const n = m.g.arc ? 16 : 1; ctx.beginPath(); for (let q = 0; q <= n; q++) { const [z, r] = m.g.at(t0 + (t1 - t0) * q / n); q ? ctx.lineTo(SX(r), SY(z)) : ctx.moveTo(SX(r), SY(z)); } ctx.stroke(); };
+      if (hlLi != null) { const hm = o.moves.find(x => x.li === hlLi); if (hm && inSel(hm.item)) { ctx.strokeStyle = '#111'; ctx.lineWidth = 11; strokeMove(hm, 0, 1); ctx.strokeStyle = '#fff3b0'; ctx.lineWidth = 7; strokeMove(hm, 0, 1); } }
+      o.chunks.forEach(c => { if (!inSel(c.m.item)) return;
+        if (mode === 'c') { const d = chgDir(c.m.li); ctx.strokeStyle = d == null ? '#c3c8cf' : chgCol[d]; ctx.lineWidth = d == null ? 1.5 : 4; }
+        else { ctx.strokeStyle = loadColor(c, mode); ctx.lineWidth = 3; }
+        strokeMove(c.m, c.q / c.nCh, (c.q + 1) / c.nCh); });
+      if (mode === 'c') { // N etiketleri, çakışmayanlar
+        ctx.font = '12px Consolas, monospace'; ctx.textBaseline = 'middle'; const boxes = [], L = o.prog.res.lines;
+        const lab = Object.values(o.plans).filter(pl => inSel(pl.m.item)).sort((a, b) => (b.m.li === hlLi) - (a.m.li === hlLi));
+        lab.forEach(pl => {
+          const m = pl.m, [z, r] = m.g.at(0.5), x = SX(r), y = SY(z);
+          if (x < -50 || x > ctx.canvas.width + 50 || y < -20 || y > ctx.canvas.height + 20) return;
+          const t = nLabel(L, m.li) + ' ' + fmtNum(m.F, o.fDec) + '→' + pl.segs.map(sg => fmtNum(sg.f, o.fDec)).join('/');
+          const w = ctx.measureText(t).width + 8, hgt = 16;
+          let bx = null;
+          for (const [dx, dy] of [[10, -14], [10, 14], [-w - 10, -14], [-w - 10, 14], [10, -32], [-w - 10, 32]]) {
+            const c = { x: x + dx, y: y + dy - hgt / 2, w, h: hgt };
+            if (!boxes.some(q => c.x < q.x + q.w && q.x < c.x + c.w && c.y < q.y + q.h && q.y < c.y + c.h)) { bx = c; break; }
+          }
+          if (!bx) return; boxes.push(bx);
+          const d = chgDir(m.li);
+          ctx.strokeStyle = chgCol[d] || '#999'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(bx.x + (bx.x > x ? 0 : bx.w), bx.y + hgt / 2); ctx.stroke();
+          ctx.fillStyle = m.li === hlLi ? '#fff3b0' : 'rgba(255,255,255,.92)'; ctx.fillRect(bx.x, bx.y, bx.w, bx.h); ctx.strokeRect(bx.x, bx.y, bx.w, bx.h);
+          ctx.fillStyle = '#111'; ctx.fillText(t, bx.x + 4, bx.y + hgt / 2 + 1);
+        });
+      }
       ctx.lineCap = 'butt';
       (o.posHits || []).forEach(m => {
         if (!inSel(m.item)) return;
