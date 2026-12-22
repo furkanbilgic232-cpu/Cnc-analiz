@@ -116,6 +116,13 @@
         <div class="f"><span>Ø min / Ø max <small class="u">inch</small></span><span><input type="number" id="oDmin" step="0.001" style="width:70px"> <input type="number" id="oDmax" step="0.001" style="width:70px"></span></div>
         <div class="f"><span>Z min / Z max <small class="u">inch</small></span><span><input type="number" id="oZmin" step="0.001" style="width:70px"> <input type="number" id="oZmax" step="0.001" style="width:70px"></span></div>
       </fieldset>
+      <fieldset><legend>Uç ömrü (Taylor)</legend>
+        <div class="f"><span>vc üssü p <small>(T ∝ 1/vc^p)</small></span><input type="number" id="oLp" value="2.5" step="0.1"></div>
+        <div class="f"><span>ilerleme üssü a</span><input type="number" id="oLa" value="0.6" step="0.05"></div>
+        <div class="f"><span>ap üssü b</span><input type="number" id="oLb" value="0.25" step="0.05"></div>
+        <div class="f"><span>Uç başına ömür sınırı <small>% (orijinal = 100)</small></span><input type="number" id="oLife" value="100" step="5"></div>
+        <div class="note">Her CHECK INSERT parçası bir uç sayılır ve orijinal programdaki aşınması %100 kabul edilir (tezgâhta kanıtlanmış). Optimize programda bir uç bu sınırı aşarsa o uçtaki F değişiklikleri sınıra inene kadar orijinale geri çekilir. Üsler yaklaşık başlangıç değerleridir; CHECK INSERT'teki aşınma kayıtlarıyla ayarlanmalı.</div>
+      </fieldset>
       <fieldset><legend>Strateji ve sınırlar</legend>
         <div class="f"><span>Strateji</span><select id="oMode" style="width:180px"><option value="F">Sabit kesme kuvveti</option><option value="H">Sabit talaş kalınlığı</option></select></div>
         <div class="f"><span>Hedef (takım başına)</span><select id="oTgt" style="width:180px"><option value="p90">Programdaki P90 (önerilen)</option><option value="p75">Programdaki P75</option><option value="p50">Programdaki medyan</option><option value="max">Programdaki maksimum</option><option value="man">Manuel</option></select></div>
@@ -155,6 +162,10 @@
     <div class="note">Programdaki <code>ADJUST X/Z-OFFSET W/.020 REF …</code> duraklarında uç ham parçaya şim kadar uzaktır. Simülasyondaki stok doğruysa
       <b>model boşluğu ≈ şim</b> çıkar. Fark büyükse o bölgede çizimdeki stok yanlıştır: boşluk şimden <b>büyük</b> → modelde malzeme eksik (kesme “hava” görünür),
       <b>küçük / 0</b> → modelde malzeme fazla. Önizlemede bu noktalar daire ile gösterilir (yeşil uygun, kırmızı sorunlu).</div>
+    <h2 style="margin-top:14px">Uç ömrü (CHECK INSERT parçaları)</h2>
+    <div class="scroll" id="optLife"></div>
+    <div class="note"><b>Ömür kullanımı</b>: o ucun optimize programda harcadığı ömür, orijinal = %100. <b>Göreli iş</b>: orijinal programda bu ucun yaptığı iş, aynı takımın en ağır ucuna göre;
+      düşükse uç erken değiştiriliyor olabilir. <b>Birleştirme adayı</b>: iki ardışık ucun toplam işi en ağır ucun %90'ından az; aradaki CHECK INSERT model tahminine göre kaldırılabilir. Tezgâhta aşınmaya bakmadan kaldırmayın.</div>
     <h2 style="margin-top:14px">Takım bazında sonuç</h2>
     <div class="scroll" id="optSum"></div>
     <h2 style="margin-top:14px">Değişen satırlar</h2>
@@ -217,7 +228,7 @@ function parseProgram(text, opts) {
         else if (!cur) { pendingRad = v; pendingMat = rd[2] || ''; }
         return;
       }
-      if (/CHECK\s*INSERT/.test(u)) { ensureItem(lineNo); cur.checkInsert++; newPass(); return; }
+      if (/CHECK\s*INSERT/.test(u)) { ensureItem(lineNo); cur.checkInsert++; (cur.ciLines = cur.ciLines || []).push(idx); newPass(); return; }
       const of = u.match(/OFFSET\s*(\d+)/);
       if (of && cur && !cur.offsetMsg) cur.offsetMsg = of[1];
       if (!cur) { const t = c.replace(/^\s*MSG\s*,?/i, '').trim(); if (t && !/^-+$/.test(t)) header.push(t); }
@@ -283,7 +294,7 @@ function parseProgram(text, opts) {
     moves.push({ li: idx, x0: st.X, z0: st.Z, x1: nx, z1: nz, mode: st.mode, feedMode: st.feedMode, F: st.F,
       css: st.css, S: st.S, maxS: st.maxS, spindle: st.spindle, tool: st.tool, len: len,
       R: ('R' in words) ? parseFloat(words.R) : null, I: ('I' in words) ? parseFloat(words.I) : null, K: ('K' in words) ? parseFloat(words.K) : null,
-      inc: ('U' in words) || ('W' in words), item: st.mode !== 'G00' ? (ensureItem(lineNo), cur) : cur });
+      inc: ('U' in words) || ('W' in words), item: st.mode !== 'G00' ? (ensureItem(lineNo), cur) : cur, ins: cur ? cur.checkInsert : 0 });
     if (len > 0 && st.mode !== 'G00') {
       ensureItem(lineNo);
       const Davg = (nx + st.X) / 2;
@@ -919,16 +930,55 @@ function runOptimization(res0, cfg) {
       for (let i = seq.length - 2; i >= 0; i--) seq[i].min = Math.min(seq[i].min, seq[i + 1].min * k);
     }
   });
+  const setSegF = (s, f) => { s.f = f; s.list.forEach(c => { c.f1r = f; c.t1 = (f > 0 && c.n > 0) ? c.len / (f * c.n) : 0; if (c.cls === 'cut') { c.Fc1 = force(c.ap, f, c.R).Fc; c.P1 = c.Fc1 * c.vc / 60000; } else { c.Fc1 = 0; c.P1 = 0; } }); };
   cuts.forEach(m => {
     const segs = segsOf.get(m); if (!segs) return;
     segs.forEach(s => {
       let f = roundF(s.min);
       if (Math.abs(f - m.F) / m.F < cfg.minCh / 100) f = m.F;
-      s.f = f; s.list.forEach(c => { c.f1r = f; c.t1 = (f > 0 && c.n > 0) ? c.len / (f * c.n) : 0; if (c.cls === 'cut') { c.Fc1 = force(c.ap, f, c.R).Fc; c.P1 = c.Fc1 * c.vc / 60000; } else { c.Fc1 = 0; c.P1 = 0; } });
+      s.fOpt = f; setSegF(s, f);
       const last = s.list[s.list.length - 1], [z, r] = m.g.at((last.q + 1) / last.nCh);
       s.x = 2 * r; s.z = z;
     });
-    if (segs.length > 1 || segs[0].f !== m.F) plans[m.li] = { m, segs };
+  });
+
+  // ---- uç ömrü (genişletilmiş Taylor + Miner): her CHECK INSERT parçası = bir uç; orijinal program = %100 ----
+  // aşınma payı ∝ süre · vc^p · f^a · ap^b   (yalnız malzemeye giren parçalar)
+  const wearC = (c, f) => (c.cls !== 'cut' || !(f > 0) || !(c.n > 0)) ? 0 : (c.len / (f * c.n)) * Math.pow(c.vc, cfg.lp) * Math.pow(f * k2mm, cfg.la) * Math.pow(c.ap * k2mm, cfg.lb);
+  const insSegs = new Map();
+  cuts.forEach(m => {
+    if (!m.chunks) return;
+    const ix = itemIx.get(m.item) || 0, key = ix + '|' + (m.ins || 0);
+    let S = insSegs.get(key);
+    if (!S) { S = { key, item: m.item, ix, ins: m.ins || 0, tool: m.tool || '?', R: m.chunks[0].R, moves: [], firstLi: m.li }; insSegs.set(key, S); }
+    S.moves.push(m);
+  });
+  const segWear = S => { let D0 = 0, D1 = 0, L = 0, t0 = 0, t1 = 0; S.moves.forEach(m => m.chunks.forEach(c => { D0 += wearC(c, c.f0); D1 += wearC(c, c.f1r); if (c.cls === 'cut') L += c.len; t0 += c.t0; t1 += c.t1; })); return { D0, D1, L, t0, t1 }; };
+  insSegs.forEach(S => {
+    let w = segWear(S);
+    S.limited = false;
+    if (w.D0 > 0 && w.D1 > (cfg.lifeLim / 100) * w.D0) { // F değişikliklerini orijinale doğru geri çek
+      const segsIn = S.moves.flatMap(m => (segsOf.get(m) || []).map(s => ({ s, m })));
+      const at = t => { segsIn.forEach(({ s, m }) => { const f = t >= 1 ? s.fOpt : roundF(m.F + t * (s.fOpt - m.F)); setSegF(s, Math.abs(f - m.F) / m.F < cfg.minCh / 100 ? m.F : f); }); return segWear(S); };
+      let lo = 0, hi = 1;
+      for (let k = 0; k < 18; k++) { const mid = (lo + hi) / 2; if (at(mid).D1 <= (cfg.lifeLim / 100) * w.D0) lo = mid; else hi = mid; }
+      w = at(lo); S.limited = true; S.blend = lo;
+    }
+    Object.assign(S, w);
+  });
+  const insList = [...insSegs.values()].sort((a, b) => a.firstLi - b.firstLi);
+  const maxD0 = {}; insList.forEach(S => { const k = S.tool + '|' + S.R; maxD0[k] = Math.max(maxD0[k] || 0, S.D0); });
+  insList.forEach((S, i) => {
+    S.rel = maxD0[S.tool + '|' + S.R] ? S.D0 / maxD0[S.tool + '|' + S.R] : 0;
+    const nx = insList[i + 1];
+    if (nx && nx.ix === S.ix && nx.tool === S.tool && S.D0 + nx.D0 <= 0.9 * maxD0[S.tool + '|' + S.R] && S.item && S.item.ciLines && S.item.ciLines[nx.ins - 1] != null)
+      S.mergeLine = S.item.ciLines[nx.ins - 1];
+    S.startLine = S.ins > 0 && S.item && S.item.ciLines ? S.item.ciLines[S.ins - 1] : null;
+  });
+
+  cuts.forEach(m => {
+    const segs = segsOf.get(m); if (!segs) return;
+    if (segs.length > 1 || segs.some(s => s.f !== m.F)) plans[m.li] = { m, segs };
   });
 
   // NC çıktısı (modal F takibiyle)
@@ -978,7 +1028,7 @@ function runOptimization(res0, cfg) {
     G.ch.forEach(c => { o.len += c.len; if (c.cls === 'air') o.air += c.len; if (c.cls === 'near') o.near += c.len; o.t0 += c.t0; o.t1 += c.t1; o.Fmax0 = Math.max(o.Fmax0, c.Fc0); o.Fmax1 = Math.max(o.Fmax1, c.Fc1); o.Pmax0 = Math.max(o.Pmax0, c.P0); o.Pmax1 = Math.max(o.Pmax1, c.P1); });
     return o;
   }).sort((a, b) => a.key.localeCompare(b.key));
-  return { metric, grid: g, init, remBy, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), outLines: out, inserted, changed, plans, fDec };
+  return { insList, metric, grid: g, init, remBy, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), outLines: out, inserted, changed, plans, fDec };
 }
 
 // ---------- app ----------
@@ -1135,7 +1185,7 @@ function readCfg() {
   return {
     stock: stockSegs(), kc: num('oKc'), mc: num('oMc'), mode: $('oMode').value, tgt: $('oTgt').value, tgtV: num('oTgtV'),
     fMinF: num('oFminF'), fMaxF: num('oFmaxF'), fAbsMin: num('oFabsMin'), fAbsMax: num('oFabsMax'), fAir: num('oFair'),
-    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), fmode: $('oFmode').value, ramp: num('oRamp') || 0, keepEngage: $('oEngage').checked,
+    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), fmode: $('oFmode').value, ramp: num('oRamp') || 0, lp: num('oLp'), la: num('oLa'), lb: num('oLb'), lifeLim: num('oLife') || 100, keepEngage: $('oEngage').checked,
     minCh: num('oMinCh') || 0, defRad: num('oDefRad')
   };
 }
@@ -1188,7 +1238,7 @@ function renderOpt() {
     h += `<tr><td><b>T${xesc(s.tool)}</b></td><td class="n">${s.R}${s.defR ? ' <span class="warn" title="Item başında RAD mesajı bulunamadı">(RAD yok!)</span>' : ''}</td><td class="n">${isF ? Math.round(s.target) : fmtNum(s.target, 5)}</td><td class="n">${r3(s.len)}</td><td class="n">${Math.round(100 * s.air / s.len)}%</td><td class="n">${Math.round(s.Fmax0)} → ${Math.round(s.Fmax1)}</td><td class="n">${r2(s.Pmax0)} → ${r2(s.Pmax1)}</td><td class="n">${r2(s.t0)}</td><td class="n">${r2(s.t1)}</td><td class="n"><b>${s.t0 ? Math.round(100 * (s.t0 - s.t1) / s.t0) : 0}%</b></td></tr>`; });
   h += `<tr style="font-weight:600;background:#f7f9fc"><td>TOPLAM</td><td></td><td></td><td></td><td></td><td></td><td></td><td class="n">${r2(T0)}</td><td class="n">${r2(T1)}</td><td class="n">${T0 ? Math.round(100 * (T0 - T1) / T0) : 0}% (${r2(T0 - T1)} dk)</td></tr></table>`;
   $('optSum').innerHTML = h;
-  renderTouches(o);
+  renderTouches(o); renderLife(o);
   const rows = o.changed.filter(c => inSel(c.m.item)).slice(0, 3000).map(c => {
     const ch = c.m.chunks || [], cut = ch.filter(x => x.cls === 'cut');
     const cls = !ch.length ? 'modal F' : cut.length ? (ch.some(x => x.cls === 'air') ? 'kesme + hava' : 'kesme') : (ch.some(x => x.cls === 'air') ? 'hava' : 'yakın');
@@ -1199,6 +1249,16 @@ function renderOpt() {
   }).join('');
   setTimeout(() => $('optLines').querySelectorAll('tr[data-li]').forEach(tr => tr.onclick = () => focusLine(+tr.dataset.li)), 0);
   $('optLines').innerHTML = o.changed.length ? `<table><tr><th>Satır</th><th>Orijinal</th><th>Yeni</th><th>Durum</th><th class="n">ap ort / maks (${u})</th><th class="n">Maks Fc (N)</th><th class="n">F (${fu})</th></tr>${rows}</table>` : '<span class="empty">Değişen satır yok (hedef ve sınırlarla mevcut ilerlemeler zaten uygun).</span>';
+}
+function renderLife(o) {
+  const T = (o.insList || []).filter(S => inSel(S.item)), u = unitOf(o.prog), L = o.prog.res.lines;
+  if (!T.length) { $('optLife').innerHTML = '<span class="empty">Kesme yapan uç parçası yok.</span>'; return; }
+  const cnt = {}; (o.insList || []).forEach(S => { cnt[S.ix] = (cnt[S.ix] || 0) + 1; });
+  $('optLife').innerHTML = `<table><tr><th>Item</th><th>Uç</th><th>Başlangıç</th><th>Takım</th><th class="n">Kesme yolu (${u})</th><th class="n">Süre önce → sonra (dk)</th><th class="n">Ömür kullanımı</th><th class="n">Göreli iş (orijinal)</th><th>Not</th></tr>` +
+    T.map(S => { const use = S.D0 > 0 ? 100 * S.D1 / S.D0 : 0;
+      return `<tr><td>${xesc(S.item ? S.item.item : '-')}</td><td>${S.ins + 1}/${cnt[S.ix]}</td><td>${S.startLine != null ? nLabel(L, S.startLine) + ' (CHECK INSERT)' : 'item başı'}</td><td>T${xesc(S.tool)} R${S.R}</td><td class="n">${r3(S.L)}</td><td class="n">${r2(S.t0)} → ${r2(S.t1)}</td>` +
+        `<td class="n"><b style="color:${use > 100.5 ? '#dc2626' : use < 99.5 ? '#16a34a' : 'inherit'}">%${Math.round(use)}</b></td><td class="n">%${Math.round(100 * S.rel)}</td>` +
+        `<td>${S.limited ? (S.D1 > (o.cfg.lifeLim / 100) * S.D0 * 1.005 ? '<span class="warn">Sınıra yalnız F ile inilemiyor (orijinal F kullanıldı); bu uçta vc düşürülmeli veya CHECK INSERT eklenmeli</span> ' : '<span class="warn">Ömür sınırı: F değişiklikleri %' + Math.round(100 * S.blend) + ' oranında uygulandı</span> ') : ''}${S.mergeLine != null ? '<span style="color:#1f5fbf">Birleştirme adayı: sonraki ' + nLabel(L, S.mergeLine) + ' CHECK INSERT</span>' : ''}</td></tr>`; }).join('') + '</table>';
 }
 function touchBad(t, U) { return t.gap == null || Math.abs(t.gap - t.shim) > 0.005 * U; }
 function renderTouches(o) {
