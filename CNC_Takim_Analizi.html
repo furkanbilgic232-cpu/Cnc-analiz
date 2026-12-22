@@ -121,7 +121,12 @@
         <div class="f"><span>ilerleme üssü a</span><input type="number" id="oLa" value="0.6" step="0.05"></div>
         <div class="f"><span>ap üssü b</span><input type="number" id="oLb" value="0.25" step="0.05"></div>
         <div class="f"><span>Uç başına ömür sınırı <small>% (orijinal = 100)</small></span><input type="number" id="oLife" value="100" step="5"></div>
-        <div class="note">Her CHECK INSERT parçası bir uç sayılır ve orijinal programdaki aşınması %100 kabul edilir (tezgâhta kanıtlanmış). Optimize programda bir uç bu sınırı aşarsa o uçtaki F değişiklikleri sınıra inene kadar orijinale geri çekilir. Üsler yaklaşık başlangıç değerleridir; CHECK INSERT'teki aşınma kayıtlarıyla ayarlanmalı.</div>
+        <label class="f" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="oSopt" checked> G96 S'i de optimize et</label>
+        <div class="f"><span>vc min <small>(S birimi: sfm / m/dk)</small></span><input type="number" id="oVcMin" value="450" step="10"></div>
+        <div class="f"><span>vc maks</span><input type="number" id="oVcMax" value="650" step="10"></div>
+        <div class="f"><span>S yuvarlama adımı</span><input type="number" id="oSStep" value="10" step="5"></div>
+        <div class="note">Her CHECK INSERT parçası bir uç sayılır ve orijinal programdaki aşınması %100 kabul edilir (tezgâhta kanıtlanmış). Optimize programda bir uç bu sınırı aşarsa o uçtaki F değişiklikleri sınıra inene kadar orijinale geri çekilir. Üsler yaklaşık başlangıç değerleridir; CHECK INSERT'teki aşınma kayıtlarıyla ayarlanmalı.
+          S yalnız programdaki mevcut G96 S satırlarında değişir (kesim ortasında devir değişimi yok). Pencere içinde, uç ömrü ve güç sınırını aşmayan en yüksek S seçilir; ömür sınırı aşılıyorsa önce S düşürülür (vc min'e kadar), sonra F geri çekilir.</div>
       </fieldset>
       <fieldset><legend>Strateji ve sınırlar</legend>
         <div class="f"><span>Strateji</span><select id="oMode" style="width:180px"><option value="F">Sabit kesme kuvveti</option><option value="H">Sabit talaş kalınlığı</option></select></div>
@@ -257,7 +262,7 @@ function parseProgram(text, opts) {
     const hasG = function (g) { return gs.indexOf(g) >= 0; };
     if ('S' in words) {
       if (hasG(92) || hasG(50)) st.maxS = parseFloat(words.S);
-      else st.S = parseFloat(words.S);
+      else { st.S = parseFloat(words.S); st.sLi = idx; }
     }
     if ('F' in words) { st.F = parseFloat(words.F); lineF[idx] = st.F; }
     if ('T' in words) {
@@ -292,7 +297,7 @@ function parseProgram(text, opts) {
       }
     }
     moves.push({ li: idx, x0: st.X, z0: st.Z, x1: nx, z1: nz, mode: st.mode, feedMode: st.feedMode, F: st.F,
-      css: st.css, S: st.S, maxS: st.maxS, spindle: st.spindle, tool: st.tool, len: len,
+      css: st.css, S: st.S, sLi: st.sLi, maxS: st.maxS, spindle: st.spindle, tool: st.tool, len: len,
       R: ('R' in words) ? parseFloat(words.R) : null, I: ('I' in words) ? parseFloat(words.I) : null, K: ('K' in words) ? parseFloat(words.K) : null,
       inc: ('U' in words) || ('W' in words), item: st.mode !== 'G00' ? (ensureItem(lineNo), cur) : cur, ins: cur ? cur.checkInsert : 0 });
     if (len > 0 && st.mode !== 'G00') {
@@ -848,6 +853,7 @@ function runOptimization(res0, cfg) {
     const rm = (c.ra + c.rb) / 2;
     c.D = 2 * rm; c.n = rpmOf(m, c.D, metric);
     c.vc = Math.PI * c.D * k2mm * c.n / 1000; // m/dk
+    c.nU = m.css ? rpmOf(Object.assign({}, m, { maxS: 0 }), Math.max(c.D, 1e-3), metric) : c.n; c.n1 = c.n; c.vc1 = c.vc;
     c.f0 = m.F;
     c.cls = c.ap > cfg.airThr ? 'cut' : (c.near ? 'near' : 'air');
     if (c.cls === 'cut') { const F = force(c.ap, c.f0, c.R); c.Fc0 = F.Fc; c.h0 = F.h; c.P0 = F.Fc * c.vc / 60000; }
@@ -930,7 +936,7 @@ function runOptimization(res0, cfg) {
       for (let i = seq.length - 2; i >= 0; i--) seq[i].min = Math.min(seq[i].min, seq[i + 1].min * k);
     }
   });
-  const setSegF = (s, f) => { s.f = f; s.list.forEach(c => { c.f1r = f; c.t1 = (f > 0 && c.n > 0) ? c.len / (f * c.n) : 0; if (c.cls === 'cut') { c.Fc1 = force(c.ap, f, c.R).Fc; c.P1 = c.Fc1 * c.vc / 60000; } else { c.Fc1 = 0; c.P1 = 0; } }); };
+  const setSegF = (s, f) => { s.f = f; s.list.forEach(c => { c.f1r = f; c.t1 = (f > 0 && c.n1 > 0) ? c.len / (f * c.n1) : 0; if (c.cls === 'cut') { c.Fc1 = force(c.ap, f, c.R).Fc; c.P1 = c.Fc1 * c.vc1 / 60000; } else { c.Fc1 = 0; c.P1 = 0; } }); };
   cuts.forEach(m => {
     const segs = segsOf.get(m); if (!segs) return;
     segs.forEach(s => {
@@ -944,7 +950,7 @@ function runOptimization(res0, cfg) {
 
   // ---- uç ömrü (genişletilmiş Taylor + Miner): her CHECK INSERT parçası = bir uç; orijinal program = %100 ----
   // aşınma payı ∝ süre · vc^p · f^a · ap^b   (yalnız malzemeye giren parçalar)
-  const wearC = (c, f) => (c.cls !== 'cut' || !(f > 0) || !(c.n > 0)) ? 0 : (c.len / (f * c.n)) * Math.pow(c.vc, cfg.lp) * Math.pow(f * k2mm, cfg.la) * Math.pow(c.ap * k2mm, cfg.lb);
+  const wearC = (c, f, n, vc) => (c.cls !== 'cut' || !(f > 0) || !(n > 0)) ? 0 : (c.len / (f * n)) * Math.pow(vc, cfg.lp) * Math.pow(f * k2mm, cfg.la) * Math.pow(c.ap * k2mm, cfg.lb);
   const insSegs = new Map();
   cuts.forEach(m => {
     if (!m.chunks) return;
@@ -953,7 +959,38 @@ function runOptimization(res0, cfg) {
     if (!S) { S = { key, item: m.item, ix, ins: m.ins || 0, tool: m.tool || '?', R: m.chunks[0].R, moves: [], firstLi: m.li }; insSegs.set(key, S); }
     S.moves.push(m);
   });
-  const segWear = S => { let D0 = 0, D1 = 0, L = 0, t0 = 0, t1 = 0; S.moves.forEach(m => m.chunks.forEach(c => { D0 += wearC(c, c.f0); D1 += wearC(c, c.f1r); if (c.cls === 'cut') L += c.len; t0 += c.t0; t1 += c.t1; })); return { D0, D1, L, t0, t1 }; };
+  const segWear = S => { let D0 = 0, D1 = 0, L = 0, t0 = 0, t1 = 0; S.moves.forEach(m => m.chunks.forEach(c => { D0 += wearC(c, c.f0, c.n, c.vc); D1 += wearC(c, c.f1r, c.n1, c.vc1); if (c.cls === 'cut') L += c.len; t0 += c.t0; t1 += c.t1; })); return { D0, D1, L, t0, t1 }; };
+  // ---- G96 S optimizasyonu: yalnız mevcut S satırlarında, vc penceresi içinde; uç ömrü ve güç sınırıyla ----
+  const sGroups = new Map(), sNew = {};
+  const applyK = (G, k) => { G.k = k; G.moves.forEach(m => m.chunks.forEach(c => { c.n1 = m.css ? (m.maxS > 0 ? Math.min(k * c.nU, m.maxS) : k * c.nU) : c.n; c.vc1 = Math.PI * c.D * k2mm * c.n1 / 1000; c.t1 = (c.f1r > 0 && c.n1 > 0) ? c.len / (c.f1r * c.n1) : 0; c.P1 = c.cls === 'cut' ? c.Fc1 * c.vc1 / 60000 : 0; })); };
+  if (cfg.sOpt) {
+    cuts.forEach(m => { if (!m.chunks || !m.css || m.sLi == null || !(m.S > 0)) return;
+      let G = sGroups.get(m.sLi); if (!G) { G = { li: m.sLi, S0: m.S, moves: [], segs: new Set(), k: 1 }; sGroups.set(m.sLi, G); }
+      G.moves.push(m); G.segs.add(insSegs.get((itemIx.get(m.item) || 0) + '|' + (m.ins || 0))); });
+    const lim = cfg.lifeLim / 100;
+    const okG = G => { for (const S of G.segs) { const w = segWear(S); if (w.D0 > 0 && w.D1 > lim * w.D0 * 1.0001) return false; }
+      if (cfg.pMax > 0) for (const m of G.moves) for (const c of m.chunks) if (c.P1 > cfg.pMax && c.P1 > c.P0 * 1.0001) return false; return true; };
+    const step = cfg.sStep > 0 ? cfg.sStep : 1;
+    for (let it = 0; it < 3; it++) sGroups.forEach(G => {
+      const kMin = cfg.vcMin / G.S0, kMax = cfg.vcMax / G.S0;
+      let lo = Math.min(kMin, kMax), hi = kMax;
+      applyK(G, hi); if (okG(G)) return;
+      applyK(G, lo); if (!okG(G)) return; // pencere altında da sığmıyor; F geri çekme devreye girer
+      for (let k = 0; k < 20; k++) { const mid = (lo + hi) / 2; applyK(G, mid); if (okG(G)) lo = mid; else hi = mid; }
+      applyK(G, lo);
+    });
+    sGroups.forEach(G => {
+      let S1 = Math.floor(G.S0 * G.k / step + 1e-9) * step;
+      if (S1 < cfg.vcMin) S1 = Math.ceil(cfg.vcMin / step - 1e-9) * step;
+      if (S1 > cfg.vcMax) S1 = Math.floor(cfg.vcMax / step + 1e-9) * step;
+      applyK(G, S1 / G.S0); G.S1 = S1;
+      if (Math.abs(S1 - G.S0) > 1e-9) sNew[G.li] = S1;
+      if (G.S0 < cfg.vcMin || G.S0 > cfg.vcMax) warnings.push(`${nLabel(res0.lines, G.li)}: orijinal S${G.S0} vc penceresinin (${cfg.vcMin}–${cfg.vcMax}) dışında; S${S1} yapıldı.`);
+    });
+    if (cuts.some(m => m.chunks && m.chunks.some(c => c.cls === 'cut') && m.css && m.sLi == null)) warnings.push('S değeri G96 satırından önce gelen kesmeler var; bunlarda S değiştirilmedi.');
+  }
+  insSegs.forEach(S => { S.sList = [...new Set(S.moves.map(m => m.sLi))].map(li => sGroups.get(li)).filter(Boolean); });
+
   insSegs.forEach(S => {
     let w = segWear(S);
     S.limited = false;
@@ -994,7 +1031,13 @@ function runOptimization(res0, cfg) {
   };
   const same = (a, b) => a != null && b != null && Math.abs(a - b) < 1e-9;
   for (let idx = 0; idx < lines.length; idx++) {
-    const raw = lines[idx];
+    let raw = lines[idx];
+    if (sNew[idx] != null) {
+      const ci = raw.search(/[(;]/), code = ci >= 0 ? raw.slice(0, ci) : raw, rest = ci >= 0 ? raw.slice(ci) : '';
+      const nr = code.replace(/S\s*[-+]?(?:\d+\.?\d*|\.\d+)/i, 'S' + sNew[idx]) + rest;
+      const G = sGroups.get(idx);
+      changed.push({ idx, m: G.moves[0], orig: raw, out: [nr], sChange: { S0: G.S0, S1: sNew[idx] } }); raw = nr;
+    }
     if (res0.lineF[idx] != null) origF = res0.lineF[idx];
     const m = moveByLine[idx];
     const feedMove = m && m.mode !== 'G00' && m.len > 1e-9;
@@ -1028,7 +1071,7 @@ function runOptimization(res0, cfg) {
     G.ch.forEach(c => { o.len += c.len; if (c.cls === 'air') o.air += c.len; if (c.cls === 'near') o.near += c.len; o.t0 += c.t0; o.t1 += c.t1; o.Fmax0 = Math.max(o.Fmax0, c.Fc0); o.Fmax1 = Math.max(o.Fmax1, c.Fc1); o.Pmax0 = Math.max(o.Pmax0, c.P0); o.Pmax1 = Math.max(o.Pmax1, c.P1); });
     return o;
   }).sort((a, b) => a.key.localeCompare(b.key));
-  return { insList, metric, grid: g, init, remBy, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), outLines: out, inserted, changed, plans, fDec };
+  return { insList, sGroups: [...sGroups.values()], sNew, metric, grid: g, init, remBy, chunks, posHits, touches, cuts, moves, groups, sum, warnings, outText: out.join('\r\n'), outLines: out, inserted, changed, plans, fDec };
 }
 
 // ---------- app ----------
@@ -1185,7 +1228,7 @@ function readCfg() {
   return {
     stock: stockSegs(), kc: num('oKc'), mc: num('oMc'), mode: $('oMode').value, tgt: $('oTgt').value, tgtV: num('oTgtV'),
     fMinF: num('oFminF'), fMaxF: num('oFmaxF'), fAbsMin: num('oFabsMin'), fAbsMax: num('oFabsMax'), fAir: num('oFair'),
-    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), fmode: $('oFmode').value, ramp: num('oRamp') || 0, lp: num('oLp'), la: num('oLa'), lb: num('oLb'), lifeLim: num('oLife') || 100, keepEngage: $('oEngage').checked,
+    airThr: num('oAirThr'), safety: num('oSafe'), pMax: num('oPmax') || 0, chunk: Math.max(0.005, num('oChunk')), fmode: $('oFmode').value, ramp: num('oRamp') || 0, lp: num('oLp'), la: num('oLa'), lb: num('oLb'), lifeLim: num('oLife') || 100, sOpt: $('oSopt').checked, vcMin: num('oVcMin'), vcMax: num('oVcMax'), sStep: num('oSStep') || 10, keepEngage: $('oEngage').checked,
     minCh: num('oMinCh') || 0, defRad: num('oDefRad')
   };
 }
@@ -1240,6 +1283,7 @@ function renderOpt() {
   $('optSum').innerHTML = h;
   renderTouches(o); renderLife(o);
   const rows = o.changed.filter(c => inSel(c.m.item)).slice(0, 3000).map(c => {
+    if (c.sChange) return `<tr data-li="${c.idx}" style="background:#eef4ff"><td>${nLabel(o.prog.res.lines, c.idx)}</td><td><code>${xesc(c.orig)}</code></td><td><code>${c.out.map(xesc).join('<br>')}</code></td><td><b>S değişimi</b></td><td class="n">—</td><td class="n">—</td><td class="n">S${c.sChange.S0} → S${c.sChange.S1}</td></tr>`;
     const ch = c.m.chunks || [], cut = ch.filter(x => x.cls === 'cut');
     const cls = !ch.length ? 'modal F' : cut.length ? (ch.some(x => x.cls === 'air') ? 'kesme + hava' : 'kesme') : (ch.some(x => x.cls === 'air') ? 'hava' : 'yakın');
     const apA = cut.length ? cut.reduce((s, x) => s + x.ap * x.len, 0) / cut.reduce((s, x) => s + x.len, 0) : 0, apM = Math.max(0, ...cut.map(x => x.ap));
@@ -1254,11 +1298,11 @@ function renderLife(o) {
   const T = (o.insList || []).filter(S => inSel(S.item)), u = unitOf(o.prog), L = o.prog.res.lines;
   if (!T.length) { $('optLife').innerHTML = '<span class="empty">Kesme yapan uç parçası yok.</span>'; return; }
   const cnt = {}; (o.insList || []).forEach(S => { cnt[S.ix] = (cnt[S.ix] || 0) + 1; });
-  $('optLife').innerHTML = `<table><tr><th>Item</th><th>Uç</th><th>Başlangıç</th><th>Takım</th><th class="n">Kesme yolu (${u})</th><th class="n">Süre önce → sonra (dk)</th><th class="n">Ömür kullanımı</th><th class="n">Göreli iş (orijinal)</th><th>Not</th></tr>` +
+  $('optLife').innerHTML = `<table><tr><th>Item</th><th>Uç</th><th>Başlangıç</th><th>Takım</th><th class="n">Kesme yolu (${u})</th><th class="n">Süre önce → sonra (dk)</th><th class="n">S önce → sonra</th><th class="n">Ömür kullanımı</th><th class="n">Göreli iş (orijinal)</th><th>Not</th></tr>` +
     T.map(S => { const use = S.D0 > 0 ? 100 * S.D1 / S.D0 : 0;
-      return `<tr><td>${xesc(S.item ? S.item.item : '-')}</td><td>${S.ins + 1}/${cnt[S.ix]}</td><td>${S.startLine != null ? nLabel(L, S.startLine) + ' (CHECK INSERT)' : 'item başı'}</td><td>T${xesc(S.tool)} R${S.R}</td><td class="n">${r3(S.L)}</td><td class="n">${r2(S.t0)} → ${r2(S.t1)}</td>` +
+      return `<tr><td>${xesc(S.item ? S.item.item : '-')}</td><td>${S.ins + 1}/${cnt[S.ix]}</td><td>${S.startLine != null ? nLabel(L, S.startLine) + ' (CHECK INSERT)' : 'item başı'}</td><td>T${xesc(S.tool)} R${S.R}</td><td class="n">${r3(S.L)}</td><td class="n">${r2(S.t0)} → ${r2(S.t1)}</td><td class="n">${(S.sList || []).length ? S.sList.map(G => G.S1 != null && G.S1 !== G.S0 ? '<b>' + G.S0 + ' → ' + G.S1 + '</b>' : G.S0).join(', ') : '—'}</td>` +
         `<td class="n"><b style="color:${use > 100.5 ? '#dc2626' : use < 99.5 ? '#16a34a' : 'inherit'}">%${Math.round(use)}</b></td><td class="n">%${Math.round(100 * S.rel)}</td>` +
-        `<td>${S.limited ? (S.D1 > (o.cfg.lifeLim / 100) * S.D0 * 1.005 ? '<span class="warn">Sınıra yalnız F ile inilemiyor (orijinal F kullanıldı); bu uçta vc düşürülmeli veya CHECK INSERT eklenmeli</span> ' : '<span class="warn">Ömür sınırı: F değişiklikleri %' + Math.round(100 * S.blend) + ' oranında uygulandı</span> ') : ''}${S.mergeLine != null ? '<span style="color:#1f5fbf">Birleştirme adayı: sonraki ' + nLabel(L, S.mergeLine) + ' CHECK INSERT</span>' : ''}</td></tr>`; }).join('') + '</table>';
+        `<td>${S.limited ? (S.D1 > (o.cfg.lifeLim / 100) * S.D0 * 1.005 ? '<span class="warn">Sınıra inilemiyor (F orijinal' + (o.cfg.sOpt ? ', S vc min' : '') + '); bu uçta CHECK INSERT eklenmeli veya vc min düşürülmeli</span> ' : '<span class="warn">Ömür sınırı: F değişiklikleri %' + Math.round(100 * S.blend) + ' oranında uygulandı</span> ') : ''}${S.mergeLine != null ? '<span style="color:#1f5fbf">Birleştirme adayı: sonraki ' + nLabel(L, S.mergeLine) + ' CHECK INSERT</span>' : ''}</td></tr>`; }).join('') + '</table>';
 }
 function touchBad(t, U) { return t.gap == null || Math.abs(t.gap - t.shim) > 0.005 * U; }
 function renderTouches(o) {
@@ -1321,9 +1365,9 @@ function downloadNc() {
 function optSheet() {
   if (!lastOpt) return null;
   const o = lastOpt, u = unitOf(o.prog);
-  const rows = [['Satır', 'Takım', 'Item', 'Parça', 'Durum', `Uzunluk (${u})`, `Ø (${u})`, 'Devir', 'vc (m/dk)', `ap (${u})`, 'F önce', 'F sonra', 'Fc önce (N)', 'Fc sonra (N)', 'Güç önce (kW)', 'Güç sonra (kW)', 'Süre önce (dk)', 'Süre sonra (dk)']];
-  o.chunks.forEach(c => rows.push([c.m.li + 1, 'T' + (c.m.tool || '?'), c.m.item ? c.m.item.item : '', (c.q + 1) + '/' + c.nCh, { cut: 'kesme', air: 'hava', near: 'yakın' }[c.cls], r3(c.len), r3(c.D), Math.round(c.n), Math.round(c.vc), Math.round(c.ap * 1e5) / 1e5, c.f0, c.f1r, Math.round(c.Fc0), Math.round(c.Fc1), r2(c.P0), r2(c.P1), Math.round(c.t0 * 1e4) / 1e4, Math.round(c.t1 * 1e4) / 1e4]));
-  return { name: 'Optimizasyon', rows, widths: [8, 8, 7, 7, 8, 12, 10, 8, 9, 11, 9, 9, 12, 12, 13, 13, 13, 13] };
+  const rows = [['Satır', 'Takım', 'Item', 'Parça', 'Durum', `Uzunluk (${u})`, `Ø (${u})`, 'Devir önce', 'Devir sonra', 'vc önce (m/dk)', 'vc sonra (m/dk)', `ap (${u})`, 'F önce', 'F sonra', 'Fc önce (N)', 'Fc sonra (N)', 'Güç önce (kW)', 'Güç sonra (kW)', 'Süre önce (dk)', 'Süre sonra (dk)']];
+  o.chunks.forEach(c => rows.push([c.m.li + 1, 'T' + (c.m.tool || '?'), c.m.item ? c.m.item.item : '', (c.q + 1) + '/' + c.nCh, { cut: 'kesme', air: 'hava', near: 'yakın' }[c.cls], r3(c.len), r3(c.D), Math.round(c.n), Math.round(c.n1), Math.round(c.vc), Math.round(c.vc1), Math.round(c.ap * 1e5) / 1e5, c.f0, c.f1r, Math.round(c.Fc0), Math.round(c.Fc1), r2(c.P0), r2(c.P1), Math.round(c.t0 * 1e4) / 1e4, Math.round(c.t1 * 1e4) / 1e4]));
+  return { name: 'Optimizasyon', rows, widths: [8, 8, 7, 7, 8, 12, 10, 10, 10, 12, 12, 11, 9, 9, 12, 12, 13, 13, 13, 13] };
 }
 
 // ---------- önizleme (yarıçap → sağa, Z → yukarı; VTL kesiti gibi) ----------
@@ -1353,7 +1397,7 @@ function inspect(e) {
     $('cvInfo').innerHTML = `<b>${nLabel(L, m.li)}</b> <code>${xesc(L[m.li])}</code> · parça ${c.q + 1}/${c.nCh} · T${xesc(m.tool || '?')} R${c.R}<br>` +
       (m.engage ? 'Giriş (engage) hareketi' + (o.cfg.keepEngage && c.cls === 'air' ? ', F korunuyor' : '') + ' · ' : '') +
       `Radyus ${c.R} (${m.item && m.item.radius != null ? 'RAD mesajından' : '<span class="warn">RAD yok, varsayılan</span>'}) · ` +
-      `Durum: <b>${cls}</b> · ap ${fmtNum(c.ap, 4)} ${u} · Ø ${fmtNum(c.D, 3)} · ${Math.round(c.n)} dev/dk · vc ${Math.round(c.vc)} m/dk · ` +
+      `Durum: <b>${cls}</b> · ap ${fmtNum(c.ap, 4)} ${u} · Ø ${fmtNum(c.D, 3)} · ${Math.round(c.n)}${Math.abs(c.n1 - c.n) > 0.5 ? ' → ' + Math.round(c.n1) : ''} dev/dk · vc ${Math.round(c.vc)}${Math.abs(c.vc1 - c.vc) > 0.5 ? ' → ' + Math.round(c.vc1) : ''} m/dk · ` +
       `F ${fmtNum(c.f0, o.fDec)} → <b>${fmtNum(c.f1r, o.fDec)}</b>` + (c.cls === 'cut' ? ` · Fc ${Math.round(c.Fc0)} → ${Math.round(c.Fc1)} N · güç ${r2(c.P0)} → ${r2(c.P1)} kW` : '');
   }
   drawView();
