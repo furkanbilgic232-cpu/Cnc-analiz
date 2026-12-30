@@ -53,6 +53,7 @@ body.drop section{outline:4px dashed var(--red);outline-offset:-8px}
 <h2>Çizgi</h2>
 <label class="f"><span>Çizim şekli</span><select id="mode"><option value="fit">Best fit</option><option value="raw">Ham</option></select></label>
 <label class="f"><span>Best fit toleransı (<span class="un">inch</span>)</span><input type="number" id="ft" value="0.004" min="0" step="0.0005"></label>
+<label class="f"><span>Çentik atla, en fazla genişlik (<span class="un">inch</span>, 0 = kapalı)</span><input type="number" id="nt" value="0" min="0" step="0.01"></label>
 <label class="c"><input type="checkbox" id="both">Ham taramayı da DXF'e ekle</label>
 <label class="f"><span>Ham çizgi sadeleştirme (<span class="un">inch</span>)</span><input type="number" id="tol" value="0.0004" min="0" step="0.0001"></label>
 <label class="f"><span>Boşluk kapatma (<span class="un">inch</span>)</span><input type="number" id="weld" value="0.002" min="0" step="0.001"></label>
@@ -196,8 +197,16 @@ const foot=(g,p)=>{if(g.r){const d=hyp(p[0]-g.x,p[1]-g.y)||1;return[g.x+(p[0]-g.
 function noise(P){const d=[];for(let i=3;i<P.length-3;i++){const a=P[i-3],b=P[i+3],x=b[0]-a[0],y=b[1]-a[1],l=hyp(x,y);if(l)d.push(Math.abs((P[i][0]-a[0])*y-(P[i][1]-a[1])*x)/l)}
   return d.length?d.sort((a,b)=>a-b)[d.length>>1]*1.5:0}
 // Uzun kenarlara ara nokta koy: düz kısımlar da hesaba boyu kadar girsin
-function dense(P,tol){let L=0;for(let i=1;i<P.length;i++)L+=hyp(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]);const h=Math.max(L/1500,tol),o=[P[0]];
-  for(let i=1;i<P.length;i++){const a=P[i-1],b=P[i],m=Math.ceil(hyp(b[0]-a[0],b[1]-a[1])/h);for(let k=1;k<m;k++)o.push([a[0]+(b[0]-a[0])*k/m,a[1]+(b[1]-a[1])*k/m]);o.push(b)}return o}
+// Seyrek mesh'te radyus birkaç kirişten oluşur: iki ucu aynı yöne, benzer adımla dönen kirişe ara noktalar yay üzerinde konur
+function dense(P,tol,closed){let L=0;const n=P.length,l=[],t=new Float64Array(n);for(let i=1;i<n;i++)l.push(hyp(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]));for(const v of l)L+=v;
+  const ang=(a,b,c)=>Math.atan2((b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]),(b[0]-a[0])*(c[0]-b[0])+(b[1]-a[1])*(c[1]-b[1]));
+  for(let i=1;i<n-1;i++)t[i]=ang(P[i-1],P[i],P[i+1]);if(closed)t[0]=t[n-1]=ang(P[n-2],P[0],P[1]);
+  const h=Math.max(L/1500,tol/2),o=[P[0]];
+  for(let i=1;i<n;i++){const a=P[i-1],b=P[i],c=l[i-1],m=Math.ceil(c/h),u=t[i-1],v=t[i],q=l[i-2]??(closed?l[n-2]:0),w=l[i]??(closed?l[0]:0);
+    let sag=0;if(u*v>0&&Math.max(Math.abs(u),Math.abs(v))<.6&&((t[i-2]??0)*u>.0025||(t[i+1]??0)*v>.0025)&&c<2.5*Math.max(q,w))sag=-Math.sign(u)*Math.min(c/2*Math.tan(Math.min(Math.abs(u),Math.abs(v))/4),tol);
+    const mm=Math.max(m,Math.abs(sag)>tol/50?4:1);
+    for(let k=1;k<mm;k++){const f=k/mm,z=4*f*(1-f)*sag/(c||1);o.push([a[0]+(b[0]-a[0])*f-(b[1]-a[1])*z,a[1]+(b[1]-a[1])*f+(b[0]-a[0])*z])}o.push(b)}
+  return o}
 function segment(P,tol,fl){
   const sg=Math.max(fl,tol/8);
   const n=P.length,o=P[n>>1],M=[new Float64Array(10)];let tot=0;
@@ -237,8 +246,8 @@ function segment(P,tol,fl){
   // hafif bombeli duvar: çok yatık yayı ve aynı doğrultudaki komşu çizgileri tek düz çizgi yap
   const line=(a,b)=>{const g=fit(a,b,false,tol);return g};
   for(let i=0;i<G.length;i++)if(G[i].r&&G[i].w<.14){const g=line(G[i].a,G[i].b);if(g)G[i]=g}
-  for(let again=true;again;){again=false;for(let i=0;i+1<G.length;i++){const g=G[i],h=G[i+1];if(g.r||h.r||Math.abs(g.dx*h.dy-g.dy*h.dx)>.09||g.dx*h.dx+g.dy*h.dy<0)continue;
-    const m=line(g.a,h.b);if(m){G.splice(i,2,m);again=true;break}}}
+  for(let again=true;again;){again=false;for(let i=0;i+1<G.length;i++){const g=G[i],h=G[i+1];if(g.r||h.r||Math.abs(g.dx*h.dy-g.dy*h.dx)>.14||g.dx*h.dx+g.dy*h.dy<0)continue;
+    const m=line(g.a,h.b);if(m&&Math.sqrt(m.e*sg*sg*sg*60/(S[h.b]-S[g.a]))<.006*(S[h.b]-S[g.a])){G.splice(i,2,m);again=true;break}}}
   return G;
 }
 function circleFit(P,tol){
@@ -295,15 +304,47 @@ function chainFit(P,W,E,ring,s){
   for(const[i,j]of pairs)if(Math.abs(con(G[i],G[j])[0])>s*.02)return null;
   return G;
 }
+// İki düz çizgi arasındaki kısa çizgi: taramanın kendi noktaları teğet yaya da uyuyorsa küçük radyustur, pah değil
+function corner(P,G,raw,closed,s,tol){
+  const n=G.length;if(n<3)return;
+  for(let i=closed?0:1;i<(closed?n:n-1);i++){const g=G[(i+n-1)%n],m=G[i],h=G[(i+1)%n];if(g.r||m.r||h.r)continue;
+    const D=(a,b)=>Math.atan2(a.dx*b.dy-a.dy*b.dx,a.dx*b.dx+a.dy*b.dy),u=D(g,m),v=D(m,h),sg=Math.sign(u),th=Math.abs(u+v);
+    if(u*v<=0||Math.min(Math.abs(u),Math.abs(v))<.12||th>2.4)continue;
+    const c=g.dx*h.dy-g.dy*h.dx,t=((h.x-g.x)*h.dy-(h.y-g.y)*h.dx)/c,V=[g.x+t*g.dx,g.y+t*g.dy],k=Math.tan(th/2);if(!isFinite(t))continue;
+    const len=e=>hyp(P[e.b][0]-P[e.a][0],P[e.b][1]-P[e.a][1]),Lm=len(m);if(Lm>.5*Math.min(len(g),len(h)))continue;
+    const q=[];for(let j=m.a;j<=m.b;j++)if(raw.has(P[j]))q.push(P[j]);
+    const mk=R=>({x:V[0]-g.dx*R*k-sg*g.dy*R,y:V[1]-g.dy*R*k+sg*g.dx*R,r:R});
+    const er=(R,Q=q)=>{const C=mk(R);let e=0;for(const p of Q){const a=(p[0]-V[0])*g.dx+(p[1]-V[1])*g.dy,b=(p[0]-V[0])*h.dx+(p[1]-V[1])*h.dy;e=Math.max(e,a<-R*k?dev(g,p):b>R*k?dev(h,p):dev(C,p))}return e};
+    let best=1/0,R=0;const R0=Lm/2/Math.tan(th/4);for(let z=.4;z<2.5;z*=1.03){const e=er(R0*z);if(e<best){best=e;R=R0*z}}
+    if(best>s*1.2||er(R,P.slice(m.a,m.b+1))>tol||R*k>.9*Math.min(len(g),len(h)))continue;
+    G[i]={...mk(R),s:sg,w:th,a:m.a,b:m.b,e:0,cr:raw}}
+}
 const rms=(P,W,g,a,b)=>{let e=0,w=0;for(let k=a;k<=b;k++){e+=W[k]*dev(g,P[k])**2;w+=W[k]}return Math.sqrt(e/(w||1))};
+// Çentik/çapak: kısa bir aralıkta ileri geri çok dönüp aynı doğrultuya dönen bölüm; uçları arasında köprülenir
+function bridge(l,width,s){
+  if(!(width>0)||l.pts.length<8)return[l,0];let P=l.pts,n=P.length,cnt=0;
+  const off=l.closed?P.length>>1:0;
+  const pass=()=>{const n=P.length,K=dpKeep(P,s),N=[];for(let i=0;i<n;i++)if(K[i])N.push(i);const t=[0];
+    for(let i=1;i<N.length-1;i++){const a=P[N[i-1]],b=P[N[i]],c=P[N[i+1]],x=b[0]-a[0],y=b[1]-a[1],u=c[0]-b[0],v=c[1]-b[1];t.push(Math.atan2(x*v-y*u,x*u+y*v))}
+    const drop=new Uint8Array(n);
+    for(let i=1;i<N.length-2;i++){let net=0,abs=0,best=-1;
+      for(let j=i;j<N.length-1;j++){net+=t[j];abs+=Math.abs(t[j]);const a=P[N[i]],b=P[N[j]],d=hyp(b[0]-a[0],b[1]-a[1]);let L=0;
+        for(let k=i;k<j;k++)L+=hyp(P[N[k+1]][0]-P[N[k]][0],P[N[k+1]][1]-P[N[k]][1]);if(L>width*3)break;
+        if(j>i+1&&d<=width&&abs-Math.abs(net)>2.4&&L>1.2*d)best=j}
+      if(best>0){cnt++;for(let k=N[i]+1;k<N[best];k++)drop[k]=1;i=best}}
+    P=P.filter((_,i)=>!drop[i])};
+  pass();if(l.closed){P=[...P.slice(P.length>>1),...P.slice(0,P.length>>1)];pass()}
+  return P.length<3?[l,0]:[{pts:P,closed:l.closed},cnt];
+}
 function bestfit(l,tol){
   if(!(tol>0)||l.pts.length<3)return l;let P=l.pts;const memo=new Map();const fl=noise(P);
   if(l.closed){const c=circleFit(P,tol);if(c){const pts=[];for(let i=0;i<180;i++){const t=i*Math.PI/90;pts.push([c.x+c.r*Math.cos(t),c.y+c.r*Math.sin(t)])}
       return{pts,closed:true,circle:c,v:[[c.x,c.y],...[0,45,90,135].map(i=>pts[i])],raw:l.pts,nl:0,na:1,err:Math.max(...P.slice(0,5e4).map(p=>dev(c,p)))}}
     // başlangıcı gerçek bir köşeye taşı
-    P=dense([...P,P[0]],tol).slice(0,-1);const Q=[...P,P[0]],g=segment(Q,tol,fl);if(g.length<2)return l;let k=g[0].a,m=-1;g.forEach((h,i)=>{const t=turn(g[(i||g.length)-1],h,Q[h.a]);if(t>m){m=t;k=h.a}});P=[...P.slice(k),...P.slice(0,k+1)]}else P=dense(P,tol);
-  let G=segment(P,tol,fl);const n=G.length,J=[];if(l.closed&&n<2)return l;
+    P=dense([...P,P[0]],tol,true).slice(0,-1);const Q=[...P,P[0]],g=segment(Q,tol,fl);if(g.length<2)return l;let k=g[0].a,m=-1;g.forEach((h,i)=>{const t=turn(g[(i||g.length)-1],h,Q[h.a]);if(t>m){m=t;k=h.a}});P=[...P.slice(k),...P.slice(0,k+1)]}else P=dense(P,tol);
+  let G=segment(P,tol,fl);corner(P,G,new Set(l.pts),l.closed,Math.max(fl,tol/8),tol);const n=G.length,J=[];if(l.closed&&n<2)return l;
   const s=Math.max(fl,tol/8),W=P.map((p,i)=>((i?hyp(p[0]-P[i-1][0],p[1]-P[i-1][1]):0)+(i<P.length-1?hyp(P[i+1][0]-p[0],P[i+1][1]-p[1]):0))/2);
+  for(const g of G)if(g.cr)for(let k=g.a+1;k<g.b;k++)if(!g.cr.has(P[k]))W[k]*=.01;
   // T[i]: i-1 ile i arasındaki birleşim teğet mi?
   const pr=i=>(i+n-1)%n,T=G.map((h,i)=>{const g=G[pr(i)];if(!l.closed&&!i||n<2||!g.r&&!h.r)return 0;const t=turn(g,h,P[h.a]);return t<.6?1+t:0});
   const G0=G;
@@ -372,15 +413,15 @@ function setPlane(){
 let last=0,wait=0; // ağır kesitte sürüklerken ham çizgi, durunca best fit
 function calc(fast){
   if(!mesh)return;clearTimeout(wait);setPlane();const t=performance.now(),N=Math.max(1,Math.min(100,Math.round(num('cnt',1)))),g=num('gap'),p0=num('pos',plane.c0);
-  secs=[];let dropped=0,raw=0;
+  secs=[];let nts=0,dropped=0,raw=0;
   for(let i=0;i<N;i++){const pos=p0+i*g;let L=closeGaps(slice(mesh.p,plane.n,plane.d(pos),plane.u,plane.v),num('weld'));
     const m=num('minl');if(m>0){const k=L.length;L=L.filter(l=>len(l)>=m);dropped+=k-L.length}
-    L.forEach(l=>raw+=l.pts.length);L=L.map(l=>!fast&&$('mode').value==='fit'?bestfit(l,num('ft')):simplify(l,num('tol')));secs.push({pos,lines:L,b:lb(L),dx:0})}
+    L.forEach(l=>raw+=l.pts.length);L=L.map(l=>!fast&&$('mode').value==='fit'?(()=>{const[b,k]=bridge(l,num('nt'),num('ft')/8);nts+=k;const o=bestfit(b,num('ft'));return k?{...o,raw:l.pts}:o})():simplify(l,num('tol')));secs.push({pos,lines:L,b:lb(L),dx:0})}
   if($('side').checked){let x=null;const w=Math.max(0,...secs.map(s=>s.b?s.b[2]-s.b[0]:0));for(const s of secs)if(s.b){if(x!==null)s.dx=x-s.b[0];x=s.b[2]+s.dx+w*.12}}
   let c=0,o=0,pts=0,nl=0,na=0,er=0;const ui=$('mode').value==='fit',fm=ui&&!fast;for(const s of secs)for(const l of s.lines){l.closed?c++:o++;pts+=l.pts.length;if(l.raw){nl+=l.nl;na+=l.na;er=Math.max(er,l.err)}}
-  $('ft').disabled=$('both').disabled=!ui;$('tol').disabled=ui;
+  $('ft').disabled=$('nt').disabled=$('both').disabled=!ui;$('tol').disabled=ui;
   $('save').disabled=!(c+o);
-  $('stat').textContent=c+o?`${c} kapalı, ${o} açık kontur · ${fm?`${nl} düz çizgi, ${na} yay · taramadan en fazla sapma ${er.toFixed(dec()+1)} ${un()}`:`${pts.toLocaleString('tr')} nokta (sadeleştirmeden önce ${raw.toLocaleString('tr')})`}${dropped?` · ${dropped} kısa kontur atıldı`:''}`:'Bu konumda model kesilmiyor.';
+  $('stat').textContent=c+o?`${c} kapalı, ${o} açık kontur · ${fm?`${nl} düz çizgi, ${na} yay · taramadan en fazla sapma ${er.toFixed(dec()+1)} ${un()}`:`${pts.toLocaleString('tr')} nokta (sadeleştirmeden önce ${raw.toLocaleString('tr')})`}${nts?` · ${nts} çentik atlandı (sapma hesabına girmez)`:''}${dropped?` · ${dropped} kısa kontur atıldı`:''}`:'Bu konumda model kesilmiyor.';
   const b=bounds(secs);$('n2').textContent=b?`Genişlik ${(b[2]-b[0]).toFixed(dec())} ${un()} · Yükseklik ${(b[3]-b[1]).toFixed(dec())} ${un()}${o?' · açık konturlar mavi':''}${fm?' · gri: ham tarama':''}`:'';
   mp=[];hover=null;draw();if(fast)wait=setTimeout(()=>calc(),250);else last=performance.now()-t;
 }
@@ -486,7 +527,7 @@ function setBase(pos){picking=null;$('ta').value=$('tb').value=0;$('pos').value=
 function show(p,n,note){const k=MM[uin]/MM[uout];if(k!==1)for(let i=0;i<p.length;i++)p[i]*=k;
   mesh=makeMesh(p);name=n;info=note||n;upload();fit3();base=AX.includes(base)?base:AX[1];setBase();about()}
 function about(){const s=sub(mesh.hi,mesh.lo).map(v=>v.toFixed(dec()-1)).join(' × ');say(`${info} · ${(mesh.p.length/9).toLocaleString('tr')} üçgen · ${s} ${un()}`)}
-const FIELDS={pos:[.05,.5],gap:[.05,1],tol:[.0001,.01],ft:[.0005,.01],weld:[.001,.05],minl:[.05,1]};
+const FIELDS={pos:[.05,.5],gap:[.05,1],tol:[.0001,.01],ft:[.0005,.01],nt:[.01,.1],weld:[.001,.05],minl:[.05,1]};
 function units(a,b){ // a: STL birimi, b: çalışma birimi
   const kt=MM[uout]/MM[b],k=kt*MM[a]/MM[uin],pos=num('pos')*k;uin=a;uout=b;$('uin').value=a;$('uout').value=b;
   for(const i in FIELDS){$(i).step=FIELDS[i][b==='in'?0:1];if(i!=='pos'&&kt!==1)$(i).value=+(num(i)*kt).toPrecision(kt<1?2:3)}
@@ -509,7 +550,7 @@ addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('d
 document.querySelectorAll('#axes button').forEach(b=>b.onclick=()=>{base=AX[b.dataset.a];setBase()});
 $('pick').onclick=()=>{picking=picking?null:[];$('pick').setAttribute('aria-pressed',!!picking);hint();draw3()};
 $('slide').oninput=e=>{$('pos').value=+(+e.target.value).toFixed(dec());later()};
-for(const i of['mode','ft','pos','ta','tb','tol','weld','minl'])$(i).oninput=later;
+for(const i of['mode','ft','nt','pos','ta','tb','tol','weld','minl'])$(i).oninput=later;
 for(const i of['cnt','gap','side'])$(i).oninput=()=>{calc();fit2();draw()};
 $('clip').onclick=()=>{clip=!clip;$('clip').setAttribute('aria-pressed',clip);draw3()};
 $('meas').onclick=()=>{meas=!meas;mp=[];hover=null;$('meas').setAttribute('aria-pressed',meas);draw2()};
