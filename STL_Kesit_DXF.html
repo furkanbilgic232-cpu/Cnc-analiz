@@ -246,8 +246,8 @@ function segment(P,tol,fl){
   // hafif bombeli duvar: çok yatık yayı ve aynı doğrultudaki komşu çizgileri tek düz çizgi yap
   const line=(a,b)=>{const g=fit(a,b,false,tol);return g};
   for(let i=0;i<G.length;i++)if(G[i].r&&G[i].w<.14){const g=line(G[i].a,G[i].b);if(g)G[i]=g}
-  for(let again=true;again;){again=false;for(let i=0;i+1<G.length;i++){const g=G[i],h=G[i+1];if(g.r||h.r||Math.abs(g.dx*h.dy-g.dy*h.dx)>.14||g.dx*h.dx+g.dy*h.dy<0)continue;
-    const m=line(g.a,h.b);if(m&&Math.sqrt(m.e*sg*sg*sg*60/(S[h.b]-S[g.a]))<.006*(S[h.b]-S[g.a])){G.splice(i,2,m);again=true;break}}}
+  for(let again=true;again;){again=false;for(let i=0;i+1<G.length;i++){const g=G[i],h=G[i+1];if(g.r||h.r||Math.abs(g.dx*h.dy-g.dy*h.dx)>.17||g.dx*h.dx+g.dy*h.dy<0)continue;
+    const m=line(g.a,h.b);if(m&&Math.sqrt(m.e*sg*sg*sg*60/(S[h.b]-S[g.a]))<.0125*(S[h.b]-S[g.a])){G.splice(i,2,m);again=true;break}}}
   return G;
 }
 function circleFit(P,tol){
@@ -304,21 +304,30 @@ function chainFit(P,W,E,ring,s){
   for(const[i,j]of pairs)if(Math.abs(con(G[i],G[j])[0])>s*.02)return null;
   return G;
 }
-// İki düz çizgi arasındaki kısa çizgi: taramanın kendi noktaları teğet yaya da uyuyorsa küçük radyustur, pah değil
+// İki düz çizgi arasındaki parçaları düzelt:
+//  - bombeli pah (iki ucu da teğet olmayan yatık yay) -> düz çizgi
+//  - 1-3 kısa çizgi: taramanın kendi noktaları teğet yaya da uyuyorsa küçük radyus
 function corner(P,G,raw,closed,s,tol){
-  const n=G.length;if(n<3)return;
-  for(let i=closed?0:1;i<(closed?n:n-1);i++){const g=G[(i+n-1)%n],m=G[i],h=G[(i+1)%n];if(g.r||m.r||h.r)continue;
-    const D=(a,b)=>Math.atan2(a.dx*b.dy-a.dy*b.dx,a.dx*b.dx+a.dy*b.dy),u=D(g,m),v=D(m,h),sg=Math.sign(u),th=Math.abs(u+v);
-    if(u*v<=0||Math.min(Math.abs(u),Math.abs(v))<.12||th>2.4)continue;
-    const c=g.dx*h.dy-g.dy*h.dx,t=((h.x-g.x)*h.dy-(h.y-g.y)*h.dx)/c,V=[g.x+t*g.dx,g.y+t*g.dy],k=Math.tan(th/2);if(!isFinite(t))continue;
-    const len=e=>hyp(P[e.b][0]-P[e.a][0],P[e.b][1]-P[e.a][1]),Lm=len(m);if(Lm>.5*Math.min(len(g),len(h)))continue;
-    const q=[];for(let j=m.a;j<=m.b;j++)if(raw.has(P[j]))q.push(P[j]);
+  const D=(a,b)=>Math.atan2(a.dx*b.dy-a.dy*b.dx,a.dx*b.dx+a.dy*b.dy),len=e=>hyp(P[e.b][0]-P[e.a][0],P[e.b][1]-P[e.a][1]);
+  for(let i=closed?0:1;i<(closed?G.length:G.length-1);i++){const n=G.length,g=G[(i+n-1)%n],m=G[i],h=G[(i+1)%n];if(n<3||g.r||!m.r||h.r||m.w>.9)continue;
+    const a=tang(m,P[m.a]),b=tang(m,P[m.b]),u=D(g,{dx:a[0],dy:a[1]})*m.s,v=D({dx:b[0],dy:b[1]},h)*m.s;if(u<.17||v<.17||u+v<m.w*.8)continue;
+    const l=lineFit(P,m.a,m.b);let e=0;for(let k=m.a;k<=m.b;k++)e=Math.max(e,dev(l,P[k]));if(e<=tol)G[i]=l}
+  for(let c=3;c>0;c--)for(let i=closed?0:1;i+c<=(closed?G.length:G.length-1);i++){const n=G.length;if(n<c+2)break;
+    const g=G[(i+n-1)%n],M=G.slice(i,i+c),h=G[(i+c)%n],A=[g,...M,h];if(A.some(e=>e.r))continue;
+    const T=A.slice(1).map((e,k)=>D(A[k],e)),sg=Math.sign(T[0]),th=Math.abs(T.reduce((a,b)=>a+b));
+    if(T.some(t=>t*sg<(c>1?.05:.12))||th>2.6||th<.24)continue;
+    const cr=g.dx*h.dy-g.dy*h.dx,t=((h.x-g.x)*h.dy-(h.y-g.y)*h.dx)/cr,V=[g.x+t*g.dx,g.y+t*g.dy],k=Math.tan(th/2);if(!isFinite(t))continue;
+    const a=M[0].a,b=M[c-1].b,Lm=M.reduce((q,e)=>q+len(e),0),lim=Math.min(len(g),len(h));if(Lm>(c>1?.65:.5)*lim)continue;
+    const q=[];for(let j=a;j<=b;j++)if(raw.has(P[j]))q.push(P[j]);
     const mk=R=>({x:V[0]-g.dx*R*k-sg*g.dy*R,y:V[1]-g.dy*R*k+sg*g.dx*R,r:R});
     const er=(R,Q=q)=>{const C=mk(R);let e=0;for(const p of Q){const a=(p[0]-V[0])*g.dx+(p[1]-V[1])*g.dy,b=(p[0]-V[0])*h.dx+(p[1]-V[1])*h.dy;e=Math.max(e,a<-R*k?dev(g,p):b>R*k?dev(h,p):dev(C,p))}return e};
-    let best=1/0,R=0;const R0=Lm/2/Math.tan(th/4);for(let z=.4;z<2.5;z*=1.03){const e=er(R0*z);if(e<best){best=e;R=R0*z}}
-    if(best>s*1.2||er(R,P.slice(m.a,m.b+1))>tol||R*k>.9*Math.min(len(g),len(h)))continue;
-    G[i]={...mk(R),s:sg,w:th,a:m.a,b:m.b,e:0,cr:raw}}
+    let best=1/0,R=0;const R0=Lm/2/k;for(let z=.25;z<4;z*=1.03){const e=er(R0*z);if(e<best){best=e;R=R0*z}}
+    if(best>(c>1?Math.max(s*1.2,tol*.4):s*1.2)||er(R,P.slice(a,b+1))>tol||R*k>.9*lim)continue;
+    G.splice(i,c,{...mk(R),s:sg,w:th,a,b,e:0,cr:raw})}
 }
+const lineFit=(P,a,b)=>{let W=0,x=0,y=0,X=0,Y=0,Z=0;const S=[];for(let k=a;k<=b;k++){const w=((k>a?hyp(P[k][0]-P[k-1][0],P[k][1]-P[k-1][1]):0)+(k<b?hyp(P[k+1][0]-P[k][0],P[k+1][1]-P[k][1]):0))/2+1e-12;S.push(w);W+=w;x+=w*P[k][0];y+=w*P[k][1]}
+  x/=W;y/=W;for(let k=a;k<=b;k++){const w=S[k-a],u=P[k][0]-x,v=P[k][1]-y;X+=w*u*u;Y+=w*v*v;Z+=w*u*v}
+  const t=Math.atan2(2*Z,X-Y)/2,g={x,y,dx:Math.cos(t),dy:Math.sin(t),a,b,e:0};if((P[b][0]-P[a][0])*g.dx+(P[b][1]-P[a][1])*g.dy<0){g.dx*=-1;g.dy*=-1}return g};
 const rms=(P,W,g,a,b)=>{let e=0,w=0;for(let k=a;k<=b;k++){e+=W[k]*dev(g,P[k])**2;w+=W[k]}return Math.sqrt(e/(w||1))};
 // Çentik/çapak: kısa bir aralıkta ileri geri çok dönüp aynı doğrultuya dönen bölüm; uçları arasında köprülenir
 function bridge(l,width,s){
@@ -341,7 +350,7 @@ function bestfit(l,tol){
   if(l.closed){const c=circleFit(P,tol);if(c){const pts=[];for(let i=0;i<180;i++){const t=i*Math.PI/90;pts.push([c.x+c.r*Math.cos(t),c.y+c.r*Math.sin(t)])}
       return{pts,closed:true,circle:c,v:[[c.x,c.y],...[0,45,90,135].map(i=>pts[i])],raw:l.pts,nl:0,na:1,err:Math.max(...P.slice(0,5e4).map(p=>dev(c,p)))}}
     // başlangıcı gerçek bir köşeye taşı
-    P=dense([...P,P[0]],tol,true).slice(0,-1);const Q=[...P,P[0]],g=segment(Q,tol,fl);if(g.length<2)return l;let k=g[0].a,m=-1;g.forEach((h,i)=>{const t=turn(g[(i||g.length)-1],h,Q[h.a]);if(t>m){m=t;k=h.a}});P=[...P.slice(k),...P.slice(0,k+1)]}else P=dense(P,tol);
+    P=dense([...P,P[0]],tol,true).slice(0,-1);const Q=[...P,P[0]],g=segment(Q,tol,fl);if(g.length<2)return l;let k=g[0].a,m=-1;g.forEach((h,i)=>{const e=g[(i||g.length)-1],c=u=>hyp(Q[u.b][0]-Q[u.a][0],Q[u.b][1]-Q[u.a][1]),t=turn(e,h,Q[h.a])*Math.min(c(e),c(h));if(t>m){m=t;k=h.a}});P=[...P.slice(k),...P.slice(0,k+1)]}else P=dense(P,tol);
   let G=segment(P,tol,fl);corner(P,G,new Set(l.pts),l.closed,Math.max(fl,tol/8),tol);const n=G.length,J=[];if(l.closed&&n<2)return l;
   const s=Math.max(fl,tol/8),W=P.map((p,i)=>((i?hyp(p[0]-P[i-1][0],p[1]-P[i-1][1]):0)+(i<P.length-1?hyp(P[i+1][0]-p[0],P[i+1][1]-p[1]):0))/2);
   for(const g of G)if(g.cr)for(let k=g.a+1;k<g.b;k++)if(!g.cr.has(P[k]))W[k]*=.01;
