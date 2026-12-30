@@ -199,6 +199,7 @@ function noise(P){const d=[];for(let i=3;i<P.length-3;i++){const a=P[i-3],b=P[i+
 function dense(P,tol){let L=0;for(let i=1;i<P.length;i++)L+=hyp(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]);const h=Math.max(L/1500,tol),o=[P[0]];
   for(let i=1;i<P.length;i++){const a=P[i-1],b=P[i],m=Math.ceil(hyp(b[0]-a[0],b[1]-a[1])/h);for(let k=1;k<m;k++)o.push([a[0]+(b[0]-a[0])*k/m,a[1]+(b[1]-a[1])*k/m]);o.push(b)}return o}
 function segment(P,tol,fl){
+  const sg=Math.max(fl,tol/8);
   const n=P.length,o=P[n>>1],M=[new Float64Array(10)];let tot=0;
   for(let i=0;i<n;i++){const x=P[i][0]-o[0],y=P[i][1]-o[1],z=x*x+y*y,
       w=((i?hyp(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]):0)+(i<n-1?hyp(P[i+1][0]-P[i][0],P[i+1][1]-P[i][1]):0))/2+1e-12;tot+=w;
@@ -208,7 +209,7 @@ function segment(P,tol,fl){
   let ep=Math.min(tol/3,Math.max(fl,tol/12)),keep=dpKeep(P,ep);
   while(ep<tol/2&&keep.reduce((a,b)=>a+b)>250)keep=dpKeep(P,ep*=1.4);
   const N=[];for(let i=0;i<n;i++)if(keep[i])N.push(i);
-  const fit=(a,b,arc)=>{const lim=Math.min(tol,Math.max(fl*3,(S[b]-S[a])*(arc?.02:.04))),m=M[b+1].map((v,k)=>v-M[a][k]),W=m[0],mx=m[1]/W,my=m[2]/W,xx=m[3]/W-mx*mx,xy=m[4]/W-mx*my,yy=m[5]/W-my*my;let g;
+  const fit=(a,b,arc,force)=>{const lim=force||Math.min(tol,Math.max(fl*3,(S[b]-S[a])*.02)),m=M[b+1].map((v,k)=>v-M[a][k]),W=m[0],mx=m[1]/W,my=m[2]/W,xx=m[3]/W-mx*mx,xy=m[4]/W-mx*my,yy=m[5]/W-my*my;let g;
     if(!arc){const t=Math.atan2(2*xy,xx-yy)/2;g={x:mx+o[0],y:my+o[1],dx:Math.cos(t),dy:Math.sin(t)};
       if((P[b][0]-P[a][0])*g.dx+(P[b][1]-P[a][1])*g.dy<0){g.dx*=-1;g.dy*=-1}}
     else{const D=xx*yy-xy*xy;if(b-a<3||!(D>1e-14*(xx+yy)**2))return null;
@@ -224,17 +225,20 @@ function segment(P,tol,fl){
       const m=M[q+1].map((v,k)=>v-M[p][k]),W=m[0],mx=m[1]/W,my=m[2]/W,xx=m[3]/W-mx*mx,xy=m[4]/W-mx*my,yy=m[5]/W-my*my;
       let t=0;for(let i=p;i<=q;i++)t+=dev(g,P[i])**2*(M[i+1][0]-M[i][0]);
       if((xx+yy)/2-Math.sqrt(((xx-yy)/2)**2+xy*xy)<=t/W)return null}
-    g.e=e/(M[b+1][0]-M[a][0])/lim/lim;g.a=a;g.b=b;return g};
+    g.e=e/(sg*sg*sg*60);g.a=a;g.b=b;return g};
   const C=N.map((_,i)=>i?1/0:0),B=[];
   for(let i=0;i<N.length-1;i++){let miss=0;
     for(let j=i+1;j<N.length&&miss<8;j++){let ok=false; // belirgin dönüşlü yay (>20°) köşede düz çizgiye tercih edilir
       for(const arc of[false,true]){let g=fit(N[i],N[j],arc);
-        if(!g&&!arc&&j===i+1){const p=P[N[i]],q=P[N[j]],l=hyp(q[0]-p[0],q[1]-p[1])||1;g={x:p[0],y:p[1],dx:(q[0]-p[0])/l,dy:(q[1]-p[1])/l,a:N[i],b:N[j],e:1}}
+        if(!g&&!arc&&j===i+1){const p=P[N[i]],q=P[N[j]],l=hyp(q[0]-p[0],q[1]-p[1])||1;g={x:p[0],y:p[1],dx:(q[0]-p[0])/l,dy:(q[1]-p[1])/l,a:N[i],b:N[j],e:.5}}
         if(!g||arc&&ok&&g.w<.35)continue;ok=true;const c=C[i]+(arc?g.w<.35?1.4:.95:1)+.5*g.e;if(c<C[j]){C[j]=c;B[j]=[i,g]}}
       ok?miss=0:miss++}}
   const G=[];for(let j=N.length-1;j>0;j=B[j][0])G.unshift(B[j][1]);
-  for(const g of G)if(!g.r){ // doğruyu, uçlardaki köşe yuvarlanmasını dışarıda bırakıp yeniden oturt
-    const L=S[g.b]-S[g.a],q=fit(at(S[g.a]+L*.15),at(S[g.a]+L*.85),false);if(q&&q.b-q.a>3){let m=0;for(let i=g.a;i<=g.b;i++)m=Math.max(m,dev(q,P[i]));if(m<=tol){g.x=q.x;g.y=q.y;g.dx=q.dx;g.dy=q.dy}}}
+  // hafif bombeli duvar: çok yatık yayı ve aynı doğrultudaki komşu çizgileri tek düz çizgi yap
+  const line=(a,b)=>{const g=fit(a,b,false,tol);return g};
+  for(let i=0;i<G.length;i++)if(G[i].r&&G[i].w<.14){const g=line(G[i].a,G[i].b);if(g)G[i]=g}
+  for(let again=true;again;){again=false;for(let i=0;i+1<G.length;i++){const g=G[i],h=G[i+1];if(g.r||h.r||Math.abs(g.dx*h.dy-g.dy*h.dx)>.09||g.dx*h.dx+g.dy*h.dy<0)continue;
+    const m=line(g.a,h.b);if(m){G.splice(i,2,m);again=true;break}}}
   return G;
 }
 function circleFit(P,tol){
@@ -255,29 +259,71 @@ function meet(g,h,p,tol){ // iki parçanın ortak noktası, kırılma noktasına
   const D=q=>hyp(q[0]-p[0],q[1]-p[1]);c.sort((a,b)=>D(a)-D(b));
   const lim=!g.r&&!h.r?12*tol:4*tol;return c[0]&&D(c[0])<lim?c[0]:mid(foot(g,p),foot(h,p));
 }
-function fillet(P,g,a,h,tol){ // yayı iki komşu düz çizgiye tam teğet yap
-  const D=g.dx*h.dy-g.dy*h.dx,cs=g.dx*h.dx+g.dy*h.dy;if(Math.abs(D)<.03||Math.sign(D)!==a.s)return null;
-  const t=((h.x-g.x)*h.dy-(h.y-g.y)*h.dx)/D,V=[g.x+t*g.dx,g.y+t*g.dy],k=Math.tan(Math.atan2(Math.abs(D),cs)/2);
-  const mk=r=>({x:V[0]-g.dx*r*k-a.s*g.dy*r,y:V[1]-g.dy*r*k+a.s*g.dx*r,r,s:a.s});
-  const er=r=>{const c=mk(r);let m=0;for(let i=a.a;i<=a.b;i++){const p=P[i],u=(p[0]-V[0])*g.dx+(p[1]-V[1])*g.dy,v=(p[0]-V[0])*h.dx+(p[1]-V[1])*h.dy;
-    m=Math.max(m,u<-r*k?dev(g,p):v>r*k?dev(h,p):dev(c,p))}return m};
-  let lo=a.r*.2,hi=a.r*3;for(let i=0;i<50;i++){const p=lo+(hi-lo)*.382,q=lo+(hi-lo)*.618;er(p)<er(q)?hi=q:lo=p}
-  const rr=(lo+hi)/2;if(er(rr)>tol*1.2)return null;
-  const T=[V[0]-g.dx*rr*k,V[1]-g.dy*rr*k],U=[V[0]+h.dx*rr*k,V[1]+h.dy*rr*k];
-  const A=P[g.a],Z=P[h.b];if((T[0]-A[0])*g.dx+(T[1]-A[1])*g.dy<=0||(Z[0]-U[0])*h.dx+(Z[1]-U[1])*h.dy<=0)return null;
-  return{...mk(rr),a:a.a,b:a.b,T,U};
+// Parça doğrultusu (birim teğet), p noktasında
+const tang=(g,p)=>{if(!g.r)return[g.dx,g.dy];const x=p[0]-g.x,y=p[1]-g.y,l=hyp(x,y)||1;return[-y/l*g.s,x/l*g.s]};
+const turn=(g,h,p)=>{const a=tang(g,p),b=tang(h,p);return Math.abs(Math.atan2(a[0]*b[1]-a[1]*b[0],a[0]*b[0]+a[1]*b[1]))};
+const tpt=(g,h)=>{if(g.r&&h.r){const q=g.s*g.r,d=q-h.s*h.r;return[g.x-q*(g.x-h.x)/d,g.y-q*(g.y-h.y)/d]}
+  const[l,c]=g.r?[h,g]:[g,h],q=c.s*c.r;return[c.x+q*l.dy,c.y-q*l.dx]};
+function solve(A,b){const n=b.length; // simetrik pozitif, Cholesky
+  for(let i=0;i<n;i++){for(let j=0;j<=i;j++){let v=A[i][j];for(let k=0;k<j;k++)v-=A[i][k]*A[j][k];if(i===j){if(!(v>0))return null;A[i][i]=Math.sqrt(v)}else A[i][j]=v/A[j][j]}}
+  for(let i=0;i<n;i++){for(let k=0;k<i;k++)b[i]-=A[i][k]*b[k];b[i]/=A[i][i]}
+  for(let i=n-1;i>=0;i--){for(let k=i+1;k<n;k++)b[i]-=A[k][i]*b[k];b[i]/=A[i][i]}return b}
+// Teğet bağlı komşu parçaları birlikte, gürbüz en küçük karelerle oturt. E: parçalar, ring: son-ilk de bağlı
+function chainFit(P,W,E,ring,s){
+  let G=E.map(g=>({...g}));const o=[];let n=0;for(const g of G){o.push(n);n+=g.r?3:2}
+  const pairs=[];for(let i=0;i+1<G.length;i++)pairs.push([i,i+1]);if(ring&&G.length>2)pairs.push([G.length-1,0]);
+  const con=(g,h)=>{ // teğetlik artığı ve türevleri
+    if(g.r&&h.r){const x=g.x-h.x,y=g.y-h.y,d=hyp(x,y)||1e-12,q=g.s*g.r-h.s*h.r,k=Math.sign(q)||1;return[d-Math.abs(q),[x/d,y/d,-k*g.s],[-x/d,-y/d,k*h.s]]}
+    const[l,c]=g.r?[h,g]:[g,h],x=c.x-l.x,y=c.y-l.y,D=-x*l.dy+y*l.dx,L=[-(x*l.dx+y*l.dy),-1],C=[-l.dy,l.dx,-c.s];return g.r?[D-c.s*c.r,C,L]:[D-c.s*c.r,L,C]};
+  const run=(H,wt,out)=>{let F=0;
+    H.forEach((g,i)=>{const m=g.r?3:2,q=o[i];for(let k=g.a;k<=g.b;k++){const x=P[k][0]-g.x,y=P[k][1]-g.y;let e,J;
+        if(g.r){const d=hyp(x,y)||1e-12;e=d-g.r;J=[-x/d,-y/d,-1]}else{e=-x*g.dy+y*g.dx;J=[-(x*g.dx+y*g.dy),-1]}
+        const u=(e/s)**2/4,w=W[k]/(s*s);F+=W[k]*4*Math.log1p(u);
+        if(out){const v=w/(1+u);for(let a=0;a<m;a++){out.b[q+a]-=v*J[a]*e;for(let c=0;c<=a;c++)out.A[q+a][q+c]+=v*J[a]*J[c]}}}});
+    for(const[i,j]of pairs){const[e,a,b]=con(H[i],H[j]);F+=wt*e*e;if(out){const T=[...a.map((v,k)=>[o[i]+k,v]),...b.map((v,k)=>[o[j]+k,v])];
+      for(const[p,u]of T){out.b[p]-=wt*u*e;for(const[q,v]of T)if(q<=p)out.A[p][q]+=wt*u*v}}}
+    return F};
+  const move=(H,d)=>H.map((g,i)=>{const q=o[i];if(g.r)return{...g,x:g.x+d[q],y:g.y+d[q+1],r:g.r+d[q+2]};
+    const c=Math.cos(d[q]),t=Math.sin(d[q]),dx=g.dx*c-g.dy*t,dy=g.dy*c+g.dx*t;return{...g,dx,dy,x:g.x-dy*d[q+1],y:g.y+dx*d[q+1]}});
+  let tot=0;for(const g of G)for(let k=g.a;k<=g.b;k++)tot+=W[k];
+  for(const c of pairs.length?[.5,.05,.005,.0005]:[1]){const wt=tot/G.length/(s*c)**2;let la=1e-4,F=run(G,wt);
+    for(let it=0;it<14;it++){const A=Array.from({length:n},()=>new Float64Array(n)),b=new Float64Array(n);run(G,wt,{A,b});
+      for(let i=0;i<n;i++)A[i][i]*=1+la;const d=solve(A,b);if(!d){la=la*10+1e-6;continue}
+      const H=move(G,d),f=H.some(g=>g.r!==undefined&&!(g.r>0))?1/0:run(H,wt);if(f<=F){const stop=F-f<1e-7*F;G=H;F=f;la/=8;if(stop)break}else{la*=8;if(la>1e6)break}}
+    for(const[i,j]of pairs)if(j===i+1){ // sınırı teğet noktasına taşı
+      const t=tpt(G[i],G[j]);let k=G[i].b,m=1/0;for(let q=G[i].a+1;q<G[j].b;q++){const d=hyp(P[q][0]-t[0],P[q][1]-t[1]);if(d<m){m=d;k=q}}G[i].b=G[j].a=k}}
+  for(const[i,j]of pairs)if(Math.abs(con(G[i],G[j])[0])>s*.02)return null;
+  return G;
 }
+const rms=(P,W,g,a,b)=>{let e=0,w=0;for(let k=a;k<=b;k++){e+=W[k]*dev(g,P[k])**2;w+=W[k]}return Math.sqrt(e/(w||1))};
 function bestfit(l,tol){
-  if(!(tol>0)||l.pts.length<3)return l;let P=l.pts;const fl=noise(P);
+  if(!(tol>0)||l.pts.length<3)return l;let P=l.pts;const memo=new Map();const fl=noise(P);
   if(l.closed){const c=circleFit(P,tol);if(c){const pts=[];for(let i=0;i<180;i++){const t=i*Math.PI/90;pts.push([c.x+c.r*Math.cos(t),c.y+c.r*Math.sin(t)])}
       return{pts,closed:true,circle:c,v:[[c.x,c.y],...[0,45,90,135].map(i=>pts[i])],raw:l.pts,nl:0,na:1,err:Math.max(...P.slice(0,5e4).map(p=>dev(c,p)))}}
     // başlangıcı gerçek bir köşeye taşı
-    P=dense([...P,P[0]],tol).slice(0,-1);const g=segment([...P,P[0]],tol,fl);if(g.length<2)return l;const k=g[g.length>>1].a;P=[...P.slice(k),...P.slice(0,k+1)]}else P=dense(P,tol);
-  const G=segment(P,tol,fl),n=G.length,J=[];if(l.closed&&n<2)return l;
-  const pv=i=>l.closed?G[(i+n-1)%n]:G[i-1],nx=i=>l.closed?G[(i+1)%n]:G[i+1];
-  for(let i=0;i<n;i++)if(G[i].r&&n>2){const g=pv(i),h=nx(i);if(g&&h&&!g.r&&!h.r){const f=fillet(P,g,G[i],h,tol);if(f)G[i]=f}}
+    P=dense([...P,P[0]],tol).slice(0,-1);const Q=[...P,P[0]],g=segment(Q,tol,fl);if(g.length<2)return l;let k=g[0].a,m=-1;g.forEach((h,i)=>{const t=turn(g[(i||g.length)-1],h,Q[h.a]);if(t>m){m=t;k=h.a}});P=[...P.slice(k),...P.slice(0,k+1)]}else P=dense(P,tol);
+  let G=segment(P,tol,fl);const n=G.length,J=[];if(l.closed&&n<2)return l;
+  const s=Math.max(fl,tol/8),W=P.map((p,i)=>((i?hyp(p[0]-P[i-1][0],p[1]-P[i-1][1]):0)+(i<P.length-1?hyp(P[i+1][0]-p[0],P[i+1][1]-p[1]):0))/2);
+  // T[i]: i-1 ile i arasındaki birleşim teğet mi?
+  const pr=i=>(i+n-1)%n,T=G.map((h,i)=>{const g=G[pr(i)];if(!l.closed&&!i||n<2||!g.r&&!h.r)return 0;const t=turn(g,h,P[h.a]);return t<.6?1+t:0});
+  const G0=G;
+  for(let guard=0,todo=true;todo&&guard<4*n+4;guard++){todo=false;G=G0.slice();
+    let st=T.findIndex(t=>!t);const ring=st<0;if(ring)st=0;
+    for(let c=0;c<n;){const ix=[(st+c)%n];c++;while(c<n&&T[(st+c)%n])ix.push((st+c++)%n);
+      const key=ix.join()+ring,E=ix.map(i=>G0[i]);let R=memo.get(key);
+      if(R===undefined){R=chainFit(P,W,E,ring&&ix.length===n,s);
+        const bad=new Set();
+        if(R)ix.forEach((q,k)=>{const g=R[k],g0=G0[q],p=k?tpt(R[k-1],g):null,e=k<ix.length-1?tpt(g,R[k+1]):null,A=p||P[g.a],B=e||P[g.b];let ok=rms(P,W,g,g.a,g.b)<=1.5*rms(P,W,g0,g0.a,g0.b)+.6*s;
+          if(g.r){let w=(Math.atan2(B[1]-g.y,B[0]-g.x)-Math.atan2(A[1]-g.y,A[0]-g.x))*g.s;w=(w%6.283185307+6.283185307)%6.283185307;if(Math.abs(w-g0.w)>Math.max(.5,g0.w*.6))ok=false}
+          else if((B[0]-A[0])*g.dx+(B[1]-A[1])*g.dy<=0)ok=false;
+          if(!ok)bad.add(q)});
+        if(!R||bad.size){let m=0,w=-1;ix.forEach((q,k)=>{if((k||ring&&ix.length===n)&&(!R||bad.has(q)||bad.has(pr(q)))&&T[q]>m){m=T[q];w=q}});
+          if(w>=0){T[w]=0;todo=true;break}R=null}
+        memo.set(key,R)}
+      if(R)ix.forEach((q,k)=>G[q]=R[k])}}
+  const pv=i=>l.closed?G[pr(i)]:G[i-1];
   J[0]=l.closed?0:foot(G[0],P[0]);
-  for(let i=l.closed?0:1;i<n;i++){const g=pv(i),h=G[i];J[i]=h.T||g.U||meet(g,h,P[h.a],tol)}
+  for(let i=l.closed?0:1;i<n;i++){const g=pv(i),h=G[i];J[i]=T[i]?tpt(g,h):meet(g,h,P[h.a],tol)}
   J[n]=l.closed?J[0]:foot(G[n-1],P[P.length-1]);
   const pts=[],seg=[];let na=0,err=0;
   for(let i=0;i<n;i++){const g=G[i],a=J[i],b=J[i+1];let bu=0;pts.push(a);
